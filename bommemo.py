@@ -145,7 +145,7 @@ class NoteWindow(Gtk.ApplicationWindow):
         self.pin_btn.set_active(st.get("pinned", False))
         self.pin_btn.connect("toggled", self._on_pin)
         bar.pack_start(self.pin_btn, False, False, 0)
-        for name, tip, cb in (("color-select-symbolic", "색 바꾸기", self._on_color),
+        for name, tip, cb in (("applications-graphics-symbolic", "색 바꾸기", self._on_color),
                               ("list-add-symbolic", "새 메모", lambda b: app.new_note(self)),
                               ("user-trash-symbolic", "메모 버리기 (휴지통 폴더로)", self._on_delete)):
             b = Gtk.Button()
