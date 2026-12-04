@@ -23,7 +23,7 @@ from urllib.parse import quote
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import notes  # noqa: E402
 
-VERSION = "0.3.3"
+VERSION = "0.3.4"
 BUG_MAIL = "contact@bomnalworks.com"
 IS_WIN = sys.platform == "win32"
 
@@ -606,7 +606,8 @@ class App:
                 action = self.queue.get_nowait()
                 {"new": self.new_note, "show": self.show_all, "hide": self.hide_all, "search": self.open_search,
                  "toggle": self.toggle_all, "settings": self.open_settings, "bug": self.report_bug,
-                 "folder": self.open_folder, "quit": self.quit}.get(action, lambda: None)()
+                 "folder": self.open_folder, "quit": self.quit,
+                 "uninstall": self.uninstall}.get(action, lambda: None)()
         except queue.Empty:
             pass
         self.root.after(100, self._drain)
@@ -897,6 +898,8 @@ class App:
             pystray.MenuItem("설정…", lambda: P("settings")),
             pystray.MenuItem("버그 알리기…", lambda: P("bug")),
             pystray.MenuItem("끝내기", lambda: P("quit")),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("프로그램 지우기…", lambda: P("uninstall")),
         )
         self.tray = pystray.Icon("bommemo", img, "봄날 메모", menu)
         self.tray.run_detached()
@@ -906,6 +909,24 @@ class App:
         body = ("어떤 일이 있었나요?\n\n\n어떻게 하면 다시 생기나요?\n\n\n"
                 f"---\n봄날 메모 {VERSION} / {platform.system()} {platform.release()}\n")
         webbrowser.open(f"mailto:{BUG_MAIL}?subject={quote(subject)}&body={quote(body)}")
+
+    def uninstall(self):
+        """자동 시작을 끄고, 프로그램 파일(exe)을 지우고 끝낸다. 메모·설정 폴더는 남긴다(내용 보존).
+        실행 중인 exe는 스스로 못 지우므로, 끝난 뒤 몇 초 있다 지우는 명령을 따로 띄운다."""
+        exe = sys.executable if getattr(sys, "frozen", False) else None
+        msg = ("봄날 메모를 이 PC에서 지울까요?\n\n"
+               "· 윈도우를 시작할 때 켜기를 끕니다\n· 단축키를 풉니다\n"
+               + (f"· 프로그램 파일을 지웁니다\n  {exe}\n" if exe else "")
+               + f"\n메모는 지우지 않습니다: {NOTES_DIR}\n"
+               f"설정·버린 메모: {CONF_DIR}\n필요 없으면 이 두 폴더는 직접 지우세요.")
+        if not messagebox.askyesno("프로그램 지우기", msg, icon="warning"):
+            return
+        autostart_set(False)
+        if exe and IS_WIN:
+            import subprocess
+            subprocess.Popen(f'cmd /c ping -n 6 127.0.0.1 >nul & del /f /q "{exe}"',
+                             creationflags=0x08000000)  # CREATE_NO_WINDOW
+        self.quit()
 
     def quit(self):
         for n in list(self.notes.values()):

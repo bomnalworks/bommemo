@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keys  # noqa: E402
 import notes  # noqa: E402
 
-VERSION = "0.3.3"
+VERSION = "0.3.4"
 BUG_MAIL = "contact@bomnalworks.com"
 
 APP_ID = "com.bomnalworks.memo"
@@ -693,7 +693,9 @@ class MemoApp(Gtk.Application):
                           (None, None),
                           ("설정…", lambda i: self.open_settings()),
                           ("버그 알리기…", lambda i: self.report_bug()),
-                          ("끝내기", lambda i: self.quit())):
+                          ("끝내기", lambda i: self.quit()),
+                          (None, None),
+                          ("프로그램 지우기…", lambda i: self.uninstall())):
             item = Gtk.SeparatorMenuItem() if label is None else Gtk.MenuItem(label=label)
             if cb:
                 item.connect("activate", cb)
@@ -720,6 +722,32 @@ class MemoApp(Gtk.Application):
             self.hide_all()
         else:
             self.show_all()
+
+    def uninstall(self):
+        """메뉴 등록·자동 시작·단축키를 풀고 끝낸다. 메모와 프로그램 폴더는 지우지 않는다(내용 보존)."""
+        here = os.path.dirname(os.path.abspath(__file__))
+        dlg = Gtk.MessageDialog(message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.OK_CANCEL,
+                                text="봄날 메모를 이 PC에서 지울까요?")
+        dlg.format_secondary_text(
+            "메뉴의 '봄날 메모', 로그인할 때 자동 시작, 단축키(윈도우 키 + A·Q·F)를 지우고 앱을 끕니다.\n\n"
+            f"메모는 지우지 않습니다: {NOTES_DIR}\n"
+            f"버린 메모: {TRASH_DIR}\n"
+            f"프로그램 파일: {here}\n"
+            "필요 없으면 이 폴더들은 직접 지우세요.")
+        ok = dlg.run() == Gtk.ResponseType.OK
+        dlg.destroy()
+        if not ok:
+            return
+        for path in (os.path.expanduser("~/.local/share/applications/bommemo.desktop"),
+                     os.path.expanduser("~/.config/autostart/bommemo.desktop")):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+        if keys.available():
+            for arg in [a for a, _, _ in keys.ACTIONS] + keys.RETIRED:
+                keys.remove(arg)
+        self.quit()
 
     def report_bug(self):
         """메일 앱으로 버그 신고 메일을 연다. 제목 머리 [봄날메모]로 받는 쪽 메일함에서 자동 분류한다.
