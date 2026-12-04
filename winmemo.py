@@ -436,7 +436,7 @@ class Note:
             w = h = SQUARE
         else:
             w, h = self.st.get("w", DEFAULT_W), self.st.get("h", DEFAULT_H)
-        self.win.geometry(f"{w}x{h}+{self.st['x']}+{self.st['y']}")
+        self.win.geometry(f"{w}x{h}+{self.st.get('x', 80)}+{self.st.get('y', 80)}")
 
     def set_collapsed(self, collapsed, user=True):
         if user and collapsed:
@@ -624,6 +624,9 @@ class App:
                 self.notes[n].reload_from_disk()
             else:
                 st = self.state.setdefault(n, {})
+                if "x" not in st:  # 처음 보는 메모(첫 실행의 사용법 메모, 폰에서 만든 메모): 겹치지 않게 비스듬히
+                    k = len(self.notes)
+                    st["x"], st["y"] = 80 + 30 * k, 80 + 30 * k
                 self.notes[n] = Note(self, n, st)
             self.notes[n].set_conflicts(conflicts.get(n, []))
         for n in list(self.notes):
