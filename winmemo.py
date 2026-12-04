@@ -23,7 +23,7 @@ from urllib.parse import quote
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import notes  # noqa: E402
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 BUG_MAIL = "contact@bomnalworks.com"
 IS_WIN = sys.platform == "win32"
 
@@ -54,11 +54,11 @@ BROWN = "#514238"
 FONT = "맑은 고딕" if IS_WIN else "Noto Sans CJK KR"
 ICON_FONT = "Segoe MDL2 Assets"
 
-# 동작 이름, 기본 단축키 (윈도우 키 조합은 시스템 몫이 많아 Ctrl+Alt)
+# 동작 이름, 기본 단축키 (윈도우 키 조합은 시스템 몫이 많아 Alt·Ctrl+Alt.
+# Alt+Q·Alt+A 는 전역으로 잡으므로 다른 프로그램에서는 그 키가 안 먹는다 — 설정에서 바꿀 수 있음)
 ACTIONS = [
-    ("new", "새 메모", "Ctrl+Alt+N"),
-    ("show", "메모 모두 보이기", "Ctrl+Alt+M"),
-    ("hide", "메모 모두 숨기기", "Ctrl+Alt+H"),
+    ("toggle", "메모 모두 보이기/숨기기", "Alt+Q"),
+    ("new", "새 메모", "Alt+A"),
     ("search", "검색", "Ctrl+Alt+F"),
 ]
 
@@ -68,7 +68,7 @@ WELCOME = """봄날 메모 사용법
 접힌 상태에서 마우스를 올리면 내용 일부가 보입니다.
 핀 아이콘을 누르면 항상 다른 창 위에 떠 있습니다.
 팔레트 = 색 바꾸기 / ＋ = 새 메모 / 휴지통 = 버리기 / F2 제목 바꾸기
-단축키: Ctrl+Alt+N 새 메모, Ctrl+Alt+M 모두 보이기, Ctrl+Alt+H 모두 숨기기, Ctrl+Alt+F 검색
+단축키: Alt+A 새 메모, Alt+Q 모두 보이기/숨기기(누를 때마다 번갈아), Ctrl+Alt+F 검색
 메모는 내 문서가 아니라 사용자 폴더의 '메모' 폴더에 글 파일로 저장됩니다.
 """
 
