@@ -23,7 +23,7 @@ from urllib.parse import quote
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import notes  # noqa: E402
 
-VERSION = "0.3.4"
+VERSION = "0.3.5"
 BUG_MAIL = "contact@bomnalworks.com"
 IS_WIN = sys.platform == "win32"
 
@@ -40,6 +40,7 @@ STATE_FILE = os.path.join(CONF_DIR, "state.json")
 SETTINGS_FILE = os.path.join(CONF_DIR, "settings.json")
 
 SQUARE = 72
+GRID = SQUARE + 8  # 격자 한 칸. 접힌 정사각형이 8px 틈을 두고 딱 맞게 붙는다
 DEFAULT_W, DEFAULT_H = 260, 240
 COLORS = [  # (이름, 바탕, 띠)
     ("노랑", "#FFF6A8", "#F2E27A"),
@@ -278,6 +279,7 @@ class Note:
         for w in (self.bar, self.title, self.square):
             w.bind("<ButtonPress-1>", self._press)
             w.bind("<B1-Motion>", self._motion)
+            w.bind("<ButtonRelease-1>", self._release)
             w.bind("<Double-Button-1>", lambda e: self.set_collapsed(not self.st.get("collapsed")))
             w.bind("<Button-3>", lambda e: self.app.popup(self, e))
         self.grip.bind("<ButtonPress-1>", self._grip_press)
@@ -473,6 +475,20 @@ class Note:
         self.st["x"], self.st["y"] = x, y
         self.win.geometry(f"+{x}+{y}")
         self.app.save_state()
+
+    def _release(self, e):
+        if self.drag and self.app.settings.get("grid", True):
+            self.snap()
+        self.drag = None
+
+    def snap(self):
+        """가장 가까운 격자로 붙인다."""
+        x, y = self.st.get("x", 80), self.st.get("y", 80)
+        gx, gy = round(x / GRID) * GRID, round(y / GRID) * GRID
+        if (gx, gy) != (x, y):
+            self.st["x"], self.st["y"] = gx, gy
+            self.win.geometry(f"+{gx}+{gy}")
+            self.app.save_state()
 
     def _grip_press(self, e):
         self.press_xy = (e.x_root, e.y_root, self.win.winfo_width(), self.win.winfo_height())
@@ -868,6 +884,8 @@ class App:
         m.add_command(label="검색", command=self.open_search)
         m.add_command(label="모두 숨기기", command=self.hide_all)
         m.add_command(label="메모 폴더 열기", command=self.open_folder)
+        grid = tk.BooleanVar(value=self.settings.get("grid", True))
+        m.add_checkbutton(label="격자에 맞추기", variable=grid, command=lambda: self.set_grid(grid.get()))
         m.add_separator()
         m.add_command(label="설정…", command=self.open_settings)
         m.add_command(label="버그 알리기…", command=self.report_bug)
@@ -909,6 +927,13 @@ class App:
         body = ("어떤 일이 있었나요?\n\n\n어떻게 하면 다시 생기나요?\n\n\n"
                 f"---\n봄날 메모 {VERSION} / {platform.system()} {platform.release()}\n")
         webbrowser.open(f"mailto:{BUG_MAIL}?subject={quote(subject)}&body={quote(body)}")
+
+    def set_grid(self, on):
+        self.settings["grid"] = on
+        save_json(SETTINGS_FILE, self.settings)
+        if on:
+            for n in self.notes.values():
+                n.snap()
 
     def uninstall(self):
         """자동 시작을 끄고, 프로그램 파일(exe)을 지우고 끝낸다. 메모·설정 폴더는 남긴다(내용 보존).

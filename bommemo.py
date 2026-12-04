@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keys  # noqa: E402
 import notes  # noqa: E402
 
-VERSION = "0.3.4"
+VERSION = "0.3.5"
 BUG_MAIL = "contact@bomnalworks.com"
 
 APP_ID = "com.bomnalworks.memo"
@@ -38,6 +38,8 @@ CONF_DIR = os.path.join(GLib.get_user_config_dir(), "bommemo")
 STATE_FILE = os.path.join(CONF_DIR, "state.json")
 TRASH_DIR = os.path.join(GLib.get_user_data_dir(), "bommemo", "휴지통")
 SQUARE = 72
+GRID = SQUARE + 8  # 격자 한 칸. 접힌 정사각형이 8px 틈을 두고 딱 맞게 붙는다(하트 같은 모양 만들기)
+SETTINGS_FILE = os.path.join(CONF_DIR, "settings.json")
 DEFAULT_W, DEFAULT_H = 260, 240
 SAVE_DELAY_MS = 700
 
@@ -329,11 +331,26 @@ class NoteWindow(Gtk.ApplicationWindow):
     def _on_configure(self, w, ev):
         x, y = self.get_position()
         self.st["x"], self.st["y"] = x, y
+        if self.app.settings.get("grid", True):
+            # 끌기가 끝나 위치가 멈추면(0.25초 조용) 가장 가까운 격자로 붙인다
+            if getattr(self, "_snap_id", 0):
+                GLib.source_remove(self._snap_id)
+            self._snap_id = GLib.timeout_add(400, self._snap)
         if not self.st.get("collapsed"):
             ww, hh = self.get_size()
             if ww > SQUARE + 10:
                 self.st["w"], self.st["h"] = ww, hh
         self.app.save_state()
+        return False
+
+    def _snap(self):
+        self._snap_id = 0
+        if not self.get_visible():
+            return False
+        x, y = self.get_position()
+        gx, gy = round(x / GRID) * GRID, round(y / GRID) * GRID
+        if (gx, gy) != (x, y):
+            self.move(gx, gy)
         return False
 
     def _on_key(self, w, ev):
@@ -640,6 +657,11 @@ class MemoApp(Gtk.Application):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.windows = {}  # 파일 이름 → NoteWindow
         self.state = {}
+        try:
+            with open(SETTINGS_FILE, encoding="utf-8") as f:
+                self.settings = json.load(f)
+        except (OSError, ValueError):
+            self.settings = {}
         self._state_id = 0
         self._scan_id = 0
         self.monitor = None
@@ -783,6 +805,10 @@ class MemoApp(Gtk.Application):
             if cb:
                 item.connect("activate", cb)
             menu.append(item)
+        grid = Gtk.CheckMenuItem(label="격자에 맞추기")
+        grid.set_active(self.settings.get("grid", True))
+        grid.connect("toggled", lambda i: self.set_grid(i.get_active()))
+        menu.insert(grid, 4)
         menu.show_all()
         menu.attach_to_widget(win, None)
         menu.popup_at_pointer(ev)
@@ -900,6 +926,15 @@ class MemoApp(Gtk.Application):
         self.save_state()
 
     # ---- 상태 저장 ----
+    def set_grid(self, on):
+        self.settings["grid"] = on
+        os.makedirs(CONF_DIR, exist_ok=True)
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(self.settings, f, ensure_ascii=False)
+        if on:
+            for w in self.windows.values():
+                w._snap()
+
     def save_state(self):
         if self._state_id:
             GLib.source_remove(self._state_id)
