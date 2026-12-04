@@ -22,6 +22,15 @@ jobs:
         run: pip install pyinstaller pystray pillow
       - name: 규칙 테스트
         run: python -m unittest test_notes
+      - name: 파이썬으로 먼저 자체 시험 (오류가 로그에 바로 보이게)
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $p = Start-Process -FilePath python -ArgumentList "winmemo.py","--selftest" -NoNewWindow -PassThru
+          if (-not $p.WaitForExit(120000)) { Write-Output "120초 안에 안 끝남"; $p.Kill($true) }
+          $r = Get-Content "$env:APPDATA\bommemo\selftest.txt" -Raw -Encoding utf8
+          Write-Output $r
+          if ($r -notmatch "SELFTEST OK") { exit 1 }
       - name: 아이콘
         run: python -c "from PIL import Image; Image.open('bommemo.png').save('bommemo.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
       - name: exe 만들기

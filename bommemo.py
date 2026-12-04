@@ -796,8 +796,8 @@ class MemoApp(Gtk.Application):
                 self.windows.pop(n).destroy()
         for n, w in self.windows.items():
             w.set_conflicts(conflicts.get(n, []))
-        if not self.windows:
-            self.new_note()
+        # 메모가 하나도 없어도 새로 만들지 않는다(마지막 메모를 버리면 빈 메모가 다시 뜨던 문제).
+        # 새 메모는 트레이 '봄' 아이콘 메뉴나 단축키로.
         return False
 
     def open_note(self, name, near=None):

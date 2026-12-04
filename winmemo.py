@@ -571,13 +571,16 @@ class App:
             autostart_set(True)  # 처음 한 번은 켜 둔다(설정에서 끌 수 있음)
             self.settings["autostart_asked"] = True
             save_json(SETTINGS_FILE, self.settings)
+        SELFTEST_STEP[0] = "단축키"
         self.hotkeys = Hotkeys(self.queue.put)
         self.hotkeys.start(self.keys)
         if self.hotkeys.failed and not selftest:
             self.root.after(1500, lambda: messagebox.showwarning(
                 "봄날 메모", "다른 프로그램이 쓰고 있어 등록하지 못한 단축키:\n" + "\n".join(self.hotkeys.failed)
                 + "\n\n트레이 아이콘 → 설정에서 바꿔 주세요."))
+        SELFTEST_STEP[0] = "트레이"
         self.make_tray()
+        SELFTEST_STEP[0] = "메모 읽기"
         self.rescan()
         self.root.after(100, self._drain)
         self.root.after(2000, self._poll)
@@ -904,17 +907,8 @@ class App:
     def _selftest(self):
         """빌드 확인: 창 만들기·쓰기·접기·제목·검색·숨기기·버리기를 한 번씩 돌린다."""
         log = []
-        step = ["시작"]
-        path = os.path.join(CONF_DIR, "selftest.txt")
-        os.makedirs(CONF_DIR, exist_ok=True)
-
-        def watchdog():  # 어디서 멈췄는지 남기고 끝낸다(빌드가 끝없이 기다리지 않게)
-            time.sleep(90)
-            with open(path, "w", encoding="utf-8") as f:
-                f.write("SELFTEST TIMEOUT at " + step[0])
-            os._exit(1)
-
-        threading.Thread(target=watchdog, daemon=True).start()
+        step = SELFTEST_STEP
+        path = SELFTEST_FILE
         try:
             step[0] = "새 메모"
             n = self.new_note()
@@ -962,9 +956,38 @@ def single_instance():
     return ctypes.windll.kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
 
 
+SELFTEST_FILE = os.path.join(CONF_DIR, "selftest.txt")
+SELFTEST_STEP = ["시작 전"]
+
+
+def selftest_guard():
+    """자체 시험: 어디서 멈추거나 죽든 selftest.txt 에 남기고 끝낸다(빌드가 끝없이 기다리지 않게)."""
+    os.makedirs(CONF_DIR, exist_ok=True)
+
+    def note(text):
+        with open(SELFTEST_FILE, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def watchdog():
+        time.sleep(90)
+        note("SELFTEST TIMEOUT at " + SELFTEST_STEP[0])
+        os._exit(1)
+
+    def crashed(kind, value, tb):
+        import traceback
+        note(f"SELFTEST CRASH at {SELFTEST_STEP[0]}\n" + "".join(traceback.format_exception(kind, value, tb)))
+        os._exit(1)
+
+    note("SELFTEST RUNNING")
+    sys.excepthook = crashed
+    threading.excepthook = lambda a: crashed(a.exc_type, a.exc_value, a.exc_traceback)
+    threading.Thread(target=watchdog, daemon=True).start()
+
+
 def main():
     selftest = "--selftest" in sys.argv
     if selftest:
+        selftest_guard()
         os.environ.setdefault("BOMMEMO_DIR", NOTES_DIR)
     if not selftest and not single_instance():
         root = tk.Tk()
@@ -977,7 +1000,10 @@ def main():
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:  # noqa: BLE001
             pass
-    App(selftest=selftest).run()
+    SELFTEST_STEP[0] = "앱 만들기"
+    app = App(selftest=selftest)
+    SELFTEST_STEP[0] = "창 돌리기"
+    app.run()
     # 메모는 quit() 에서 다 저장했다. 트레이·단축키 스레드가 남아 프로세스가 안 끝나는 일이 없게 바로 끝낸다.
     os._exit(0)
 
