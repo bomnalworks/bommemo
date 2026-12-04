@@ -23,7 +23,7 @@ from urllib.parse import quote
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import notes  # noqa: E402
 
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 BUG_MAIL = "contact@bomnalworks.com"
 IS_WIN = sys.platform == "win32"
 
@@ -251,7 +251,7 @@ class Note:
         # 윈도우 10·11 기본 아이콘 글꼴(Segoe MDL2 Assets): 휴지통 E74D, 더하기 E710, 색 E790, 핀 E718
         for (icon, text), cmd, tip in ((("\uE74D", "✕"), self.ask_delete, "버리기 (휴지통 폴더로)"),
                                        (("\uE710", "＋"), lambda: self.app.new_note(self), "새 메모"),
-                                       (("\uE790", "색"), self.color_menu, "색 바꾸기"),
+                                       (("\uE790", "색"), self.next_color, "누르면 다음 색 · 우클릭하면 색 고르기"),
                                        (("\uE718", "핀"), self.toggle_pin, "항상 위 (다시 누르면 해제)")):
             b = tk.Label(self.bar, text=icon if IS_WIN else text, fg=BROWN, cursor="hand2", padx=4,
                          font=(ICON_FONT, 9) if IS_WIN else (FONT, 9))
@@ -260,6 +260,7 @@ class Note:
             Tip(b, lambda t=tip: t)
             self.btns.append(b)
         self.pin_btn = self.btns[-1]
+        self.btns[2].bind("<Button-3>", lambda e: (self.color_menu(), "break")[1])  # 팔레트 우클릭 = 색 목록
 
         # 본문
         self.body = tk.Frame(self.frame)
@@ -416,6 +417,12 @@ class Note:
         for name, _, _ in COLORS:
             m.add_command(label=name, command=lambda n=name: self.set_color(n))
         m.tk_popup(self.win.winfo_pointerx(), self.win.winfo_pointery())
+
+    def next_color(self):
+        names = [c[0] for c in COLORS]
+        cur = self.st.get("color")
+        i = names.index(cur) if cur in names else 0
+        self.set_color(names[(i + 1) % len(names)])
 
     def set_color(self, name):
         self.st["color"] = name
@@ -933,6 +940,10 @@ class App:
             step[0] = "제목"
             self.rename(n, "시험/이름?")
             assert n.name == "시험-이름-.md", n.name
+            step[0] = "다음 색"
+            before = n.colors()
+            n.next_color()
+            assert n.colors() != before, "팔레트를 눌러도 색이 안 바뀜"
             step[0] = "깜빡임"
             n.flash(4)
             n.flash(4)  # 검색어를 칠 때처럼 겹쳐 불러도

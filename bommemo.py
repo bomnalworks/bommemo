@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keys  # noqa: E402
 import notes  # noqa: E402
 
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 BUG_MAIL = "contact@bomnalworks.com"
 
 APP_ID = "com.bomnalworks.memo"
@@ -50,6 +50,7 @@ COLORS = [
     ("ivory", "#F7F4ED", "#D8C4A7"),
 ]
 COLOR_NAMES = [c[0] for c in COLORS]
+COLOR_LABELS = {"yellow": "노랑", "pink": "분홍", "blue": "하늘", "green": "연두", "ivory": "아이보리"}
 
 WELCOME = """봄날 메모 사용법
 위쪽 띠를 끌면 옮겨집니다.
@@ -145,13 +146,15 @@ class NoteWindow(Gtk.ApplicationWindow):
         self.pin_btn.set_active(st.get("pinned", False))
         self.pin_btn.connect("toggled", self._on_pin)
         bar.pack_start(self.pin_btn, False, False, 0)
-        for name, tip, cb in (("applications-graphics-symbolic", "색 바꾸기", self._on_color),
+        for name, tip, cb in (("applications-graphics-symbolic", "누르면 다음 색 · 우클릭하면 색 고르기", self._on_color),
                               ("list-add-symbolic", "새 메모", lambda b: app.new_note(self)),
                               ("user-trash-symbolic", "메모 버리기 (휴지통 폴더로)", self._on_delete)):
             b = Gtk.Button()
             b.set_image(icon(name))
             b.set_tooltip_text(tip)
             b.connect("clicked", cb)
+            if cb == self._on_color:
+                b.connect("button-press-event", self._on_color_press)
             bar.pack_start(b, False, False, 0)
         self._wire_drag(bar_ev)
         box.pack_start(bar_ev, False, False, 0)
@@ -422,6 +425,25 @@ class NoteWindow(Gtk.ApplicationWindow):
         cur = self.st.get("color", "yellow")
         i = COLOR_NAMES.index(cur) if cur in COLOR_NAMES else 0
         self.st["color"] = COLOR_NAMES[(i + 1) % len(COLOR_NAMES)]
+        self._apply_color()
+        self.app.save_state()
+
+    def _on_color_press(self, btn, ev):
+        """팔레트 아이콘 우클릭: 색 목록에서 고르기(왼쪽 클릭은 다음 색)."""
+        if ev.button != 3:
+            return False
+        menu = Gtk.Menu()
+        for name in COLOR_NAMES:
+            item = Gtk.MenuItem(label=COLOR_LABELS.get(name, name))
+            item.connect("activate", lambda i, n=name: self._set_color(n))
+            menu.append(item)
+        menu.show_all()
+        menu.attach_to_widget(btn, None)
+        menu.popup_at_pointer(ev)
+        return True
+
+    def _set_color(self, name):
+        self.st["color"] = name
         self._apply_color()
         self.app.save_state()
 
