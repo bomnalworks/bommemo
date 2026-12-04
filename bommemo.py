@@ -626,6 +626,7 @@ class MemoApp(Gtk.Application):
     def do_command_line(self, cl):
         """두 번째 실행부터는 이미 떠 있는 앱에 명령만 전달된다(단축키가 이걸 부른다).
         bommemo.py            모든 메모 보이기(처음이면 시작)
+        bommemo.py --toggle   하나라도 보이면 모두 숨기기, 아니면 모두 보이기(Super+Q)
         bommemo.py --show     모든 메모 보이기
         bommemo.py --hide     모든 메모 숨기기
         bommemo.py --search   검색 칸 열기
@@ -635,7 +636,10 @@ class MemoApp(Gtk.Application):
         args = cl.get_arguments()[1:]
         started = bool(self.windows)
         self.activate()
-        if "--hide" in args:
+        if "--toggle" in args:
+            if started:  # 방금 켜진 거면 메모가 막 떴으니 그대로 둔다
+                self.toggle_all()
+        elif "--hide" in args:
             self.hide_all()
         elif "--search" in args:
             self.open_search()

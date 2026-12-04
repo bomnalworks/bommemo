@@ -14,11 +14,12 @@ BASE = "/org/cinnamon/desktop/keybindings/custom-keybindings/"
 
 # (명령 인자, 이름, 기본 단축키)
 ACTIONS = [
-    ("--show", "봄날 메모 모두 보이기", "<Super>m"),
-    ("--hide", "봄날 메모 모두 숨기기", "<Super><Shift>m"),
-    ("--search", "봄날 메모 검색", "<Super>f"),
+    ("--toggle", "봄날 메모 모두 보이기/숨기기", "<Super>q"),
     ("--new", "봄날 메모 새 메모", "<Super>a"),
+    ("--search", "봄날 메모 검색", "<Super>f"),
 ]
+# 예전 판(v0.3.0까지)이 따로 등록하던 단축키 — 보이기/숨기기를 한 키로 합치면서 지운다
+RETIRED = ["--show", "--hide"]
 
 
 def available():
@@ -90,11 +91,26 @@ def set_binding(arg, accel):
     Gio.Settings.sync()
 
 
+def remove(arg):
+    """이 동작의 사용자 지정 단축키 항목을 통째로 지운다."""
+    cid = _find(arg)
+    if cid is None:
+        return
+    lst = _list()
+    _item(cid).reset("name")
+    _item(cid).reset("command")
+    _item(cid).reset("binding")
+    lst.set_strv("custom-list", [c for c in lst.get_strv("custom-list") if c != cid])
+    Gio.Settings.sync()
+
+
 def ensure_defaults():
     """실행할 때마다: 없는 동작은 기본 단축키로 등록(사용자가 바꾼 키는 그대로),
     앱 폴더를 옮겼으면 단축키가 부르는 명령 경로를 새 위치로 고친다."""
     if not available():
         return
+    for arg in RETIRED:
+        remove(arg)
     for arg, _, default in ACTIONS:
         cid = _find(arg)
         if cid is None:
