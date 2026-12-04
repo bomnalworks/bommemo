@@ -1,7 +1,7 @@
 """봄날 메모 — 윈도우판 (tkinter). 규칙은 리눅스판과 같은 notes.py 를 쓴다.
 
 리눅스판(bommemo.py, GTK)과 같은 것: 메모 = ~/메모 의 .md 파일, 띠 끌어 옮기기, 더블클릭 접기(정사각형+첫 글자+툴팁),
-핀(항상 위), 색, ＋/✕, 검색 깜빡임, 트레이 아이콘, 전역 단축키, F2 제목 바꾸기, 버그 알리기.
+핀(항상 위)·색·＋·휴지통 아이콘, 검색 깜빡임, 트레이 아이콘, 전역 단축키, F2 제목 바꾸기, 버그 알리기.
 윈도우는 윈도우 키 조합을 시스템이 많이 쓰므로 기본 단축키는 Ctrl+Alt 조합이다.
 
 python winmemo.py              실행
@@ -52,6 +52,7 @@ FLASH = "#FF9F43"
 INK = "#3A322C"
 BROWN = "#514238"
 FONT = "맑은 고딕" if IS_WIN else "Noto Sans CJK KR"
+ICON_FONT = "Segoe MDL2 Assets"
 
 # 동작 이름, 기본 단축키 (윈도우 키 조합은 시스템 몫이 많아 Ctrl+Alt)
 ACTIONS = [
@@ -65,8 +66,8 @@ WELCOME = """봄날 메모 사용법
 위쪽 띠를 끌면 옮겨집니다.
 띠를 더블클릭하면 작은 정사각형으로 접힙니다. 다시 더블클릭하면 펼쳐집니다.
 접힌 상태에서 마우스를 올리면 내용 일부가 보입니다.
-'핀'을 누르면 항상 다른 창 위에 떠 있습니다.
-＋ 새 메모 / 색 바꾸기 / ✕ 버리기 / F2 제목 바꾸기
+핀 아이콘을 누르면 항상 다른 창 위에 떠 있습니다.
+팔레트 = 색 바꾸기 / ＋ = 새 메모 / 휴지통 = 버리기 / F2 제목 바꾸기
 단축키: Ctrl+Alt+N 새 메모, Ctrl+Alt+M 모두 보이기, Ctrl+Alt+H 모두 숨기기, Ctrl+Alt+F 검색
 메모는 내 문서가 아니라 사용자 폴더의 '메모' 폴더에 글 파일로 저장됩니다.
 """
@@ -247,9 +248,13 @@ class Note:
         self.title.pack(side="left", fill="x", expand=True, padx=(4, 0))
         self.warn = tk.Label(self.bar, text="⚠", fg="#B03A2E", font=(FONT, 9, "bold"))
         self.btns = []
-        for text, cmd, tip in (("✕", self.ask_delete, "버리기"), ("＋", lambda: self.app.new_note(self), "새 메모"),
-                               ("색", self.color_menu, "색 바꾸기"), ("핀", self.toggle_pin, "항상 위")):
-            b = tk.Label(self.bar, text=text, fg=BROWN, font=(FONT, 9), padx=4, cursor="hand2")
+        # 윈도우 10·11 기본 아이콘 글꼴(Segoe MDL2 Assets): 휴지통 E74D, 더하기 E710, 색 E790, 핀 E718
+        for (icon, text), cmd, tip in ((("\uE74D", "✕"), self.ask_delete, "버리기 (휴지통 폴더로)"),
+                                       (("\uE710", "＋"), lambda: self.app.new_note(self), "새 메모"),
+                                       (("\uE790", "색"), self.color_menu, "색 바꾸기"),
+                                       (("\uE718", "핀"), self.toggle_pin, "항상 위 (다시 누르면 해제)")):
+            b = tk.Label(self.bar, text=icon if IS_WIN else text, fg=BROWN, cursor="hand2", padx=4,
+                         font=(ICON_FONT, 9) if IS_WIN else (FONT, 9))
             b.pack(side="right")
             b.bind("<Button-1>", lambda e, c=cmd: c())
             Tip(b, lambda t=tip: t)
@@ -845,6 +850,8 @@ class App:
         m.add_separator()
         m.add_command(label="설정…", command=self.open_settings)
         m.add_command(label="버그 알리기…", command=self.report_bug)
+        m.add_separator()
+        m.add_command(label="메모 버리기…", command=note.ask_delete)
         m.tk_popup(e.x_root, e.y_root)
 
     def make_tray(self):
@@ -897,23 +904,41 @@ class App:
     def _selftest(self):
         """빌드 확인: 창 만들기·쓰기·접기·제목·검색·숨기기·버리기를 한 번씩 돌린다."""
         log = []
+        step = ["시작"]
+        path = os.path.join(CONF_DIR, "selftest.txt")
+        os.makedirs(CONF_DIR, exist_ok=True)
+
+        def watchdog():  # 어디서 멈췄는지 남기고 끝낸다(빌드가 끝없이 기다리지 않게)
+            time.sleep(90)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("SELFTEST TIMEOUT at " + step[0])
+            os._exit(1)
+
+        threading.Thread(target=watchdog, daemon=True).start()
         try:
+            step[0] = "새 메모"
             n = self.new_note()
             n.text.insert("1.0", "자체 시험 메모\n둘째 줄")
             n._modified()
             n.save_now()
             assert read_text(n.path) == "자체 시험 메모\n둘째 줄"
+            step[0] = "접기"
             n.set_collapsed(True)
             assert n.name == "자체 시험 메모.md", n.name
             n.set_collapsed(False)
+            step[0] = "제목"
             self.rename(n, "시험/이름?")
             assert n.name == "시험-이름-.md", n.name
+            step[0] = "검색"
             self.open_search()
+            step[0] = "숨기기"
             self.hide_all()
             assert not self.visible_notes()
             self.show_all()
             assert self.visible_notes()
+            step[0] = "설정"
             self.open_settings()
+            step[0] = "버리기"
             self.trash(n)
             assert not os.path.exists(os.path.join(NOTES_DIR, "시험-이름-.md"))
             log.append("SELFTEST OK")
@@ -922,8 +947,9 @@ class App:
             log.append("SELFTEST FAIL " + repr(ex))
             log.append(traceback.format_exc())
         print("\n".join(log), flush=True)
-        with open(os.path.join(CONF_DIR, "selftest.txt"), "w", encoding="utf-8") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(log))
+        step[0] = "끝내기"
         self.quit()
 
 
@@ -952,6 +978,8 @@ def main():
         except Exception:  # noqa: BLE001
             pass
     App(selftest=selftest).run()
+    # 메모는 quit() 에서 다 저장했다. 트레이·단축키 스레드가 남아 프로세스가 안 끝나는 일이 없게 바로 끝낸다.
+    os._exit(0)
 
 
 if __name__ == "__main__":

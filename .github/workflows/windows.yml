@@ -28,8 +28,10 @@ jobs:
         run: pyinstaller --noconfirm --onefile --windowed --name BomnalMemo --icon bommemo.ico --add-data "bommemo.png;." winmemo.py
       - name: 자체 시험 (창 만들기·쓰기·접기·제목·검색·숨기기·버리기)
         shell: pwsh
+        timeout-minutes: 4
         run: |
-          Start-Process -FilePath dist\BomnalMemo.exe -ArgumentList "--selftest" -Wait
+          $p = Start-Process -FilePath dist\BomnalMemo.exe -ArgumentList "--selftest" -PassThru
+          if (-not $p.WaitForExit(150000)) { Write-Output "150초 안에 안 끝남"; $p.Kill($true) }
           $r = Get-Content "$env:APPDATA\bommemo\selftest.txt" -Raw -Encoding utf8
           Write-Output $r
           if ($r -notmatch "SELFTEST OK") { exit 1 }

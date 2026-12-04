@@ -8,7 +8,7 @@
 조작
 - 위쪽 띠를 끌면 이동, 더블클릭하면 정사각형으로 축소(다시 더블클릭하면 펼침)
 - 축소된 정사각형: 끌어서 이동, 마우스를 올리면 내용 일부, 가운데 큰 글자 = 제목 첫 글자
-- 핀: 항상 다른 창 위 / 색: 색 바꾸기 / ＋: 새 메모 / ✕: 메모 버리기(휴지통 폴더로 옮김)
+- 위쪽 띠의 아이콘: 핀 = 항상 다른 창 위 / 팔레트 = 색 바꾸기 / ＋ = 새 메모 / 휴지통 = 메모 버리기(휴지통 폴더로 옮김)
 - 오른쪽 아래 ◢ 를 끌면 크기 조절
 - 화면 오른쪽 아래 알림 영역의 '봄' 아이콘: 누르면 모두 보이기/숨기기, 우클릭하면 메뉴
 - 띠나 정사각형을 우클릭하면 메뉴(새 메모·검색·모두 숨기기·폴더 열기·설정)
@@ -55,8 +55,8 @@ WELCOME = """봄날 메모 사용법
 위쪽 띠를 끌면 옮겨집니다.
 띠를 더블클릭하면 작은 정사각형으로 접힙니다. 다시 더블클릭하면 펼쳐집니다.
 접힌 상태에서 마우스를 올리면 내용 일부가 보입니다.
-'핀'을 누르면 항상 다른 창 위에 떠 있습니다.
-＋ 새 메모 / 색 바꾸기 / ✕ 버리기
+핀 아이콘을 누르면 항상 다른 창 위에 떠 있습니다.
+팔레트 = 색 바꾸기 / ＋ = 새 메모 / 휴지통 = 버리기
 메모는 ~/메모 폴더에 글 파일로 저장됩니다.
 """
 
@@ -136,18 +136,22 @@ class NoteWindow(Gtk.ApplicationWindow):
         self.warn_label.get_style_context().add_class("warn")
         self.warn_label.set_no_show_all(True)
         bar.pack_start(self.warn_label, False, False, 0)
-        self.pin_btn = Gtk.ToggleButton(label="핀")
+        def icon(name):
+            return Gtk.Image.new_from_icon_name(name, Gtk.IconSize.MENU)
+
+        self.pin_btn = Gtk.ToggleButton()
+        self.pin_btn.set_image(icon("view-pin-symbolic"))
         self.pin_btn.set_tooltip_text("항상 위에 (다시 누르면 해제)")
         self.pin_btn.set_active(st.get("pinned", False))
         self.pin_btn.connect("toggled", self._on_pin)
-        for label, tip, cb in (("색", "색 바꾸기", self._on_color),
-                               ("＋", "새 메모", lambda b: app.new_note(self)),
-                               ("✕", "메모 버리기", self._on_delete)):
-            b = Gtk.Button(label=label)
+        bar.pack_start(self.pin_btn, False, False, 0)
+        for name, tip, cb in (("color-select-symbolic", "색 바꾸기", self._on_color),
+                              ("list-add-symbolic", "새 메모", lambda b: app.new_note(self)),
+                              ("user-trash-symbolic", "메모 버리기 (휴지통 폴더로)", self._on_delete)):
+            b = Gtk.Button()
+            b.set_image(icon(name))
             b.set_tooltip_text(tip)
             b.connect("clicked", cb)
-            if label == "색":
-                bar.pack_start(self.pin_btn, False, False, 0)
             bar.pack_start(b, False, False, 0)
         self._wire_drag(bar_ev)
         box.pack_start(bar_ev, False, False, 0)
@@ -155,6 +159,7 @@ class NoteWindow(Gtk.ApplicationWindow):
         sw = Gtk.ScrolledWindow()
         sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.view = Gtk.TextView()
+        self.view.connect("populate-popup", self._on_text_menu)
         self.view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         for side in ("left", "right", "top", "bottom"):
             getattr(self.view, f"set_{side}_margin")(8)
@@ -419,6 +424,16 @@ class NoteWindow(Gtk.ApplicationWindow):
         self.st["color"] = COLOR_NAMES[(i + 1) % len(COLOR_NAMES)]
         self._apply_color()
         self.app.save_state()
+
+    def _on_text_menu(self, view, menu):
+        """본문 우클릭 메뉴(복사·붙여넣기) 맨 아래에 '메모 버리기'를 더한다."""
+        if not isinstance(menu, Gtk.Menu):
+            return
+        menu.append(Gtk.SeparatorMenuItem())
+        item = Gtk.MenuItem(label="메모 버리기…")
+        item.connect("activate", lambda i: GLib.idle_add(lambda: self._on_delete(None) and False))
+        menu.append(item)
+        menu.show_all()
 
     def _on_delete(self, btn):
         title = notes.display_title(self.text(), self.name)
@@ -707,7 +722,9 @@ class MemoApp(Gtk.Application):
                           ("메모 폴더 열기", lambda i: Gio.AppInfo.launch_default_for_uri(
                               Gio.File.new_for_path(NOTES_DIR).get_uri(), None)),
                           ("설정…", lambda i: self.open_settings()),
-                          ("버그 알리기…", lambda i: self.report_bug())):
+                          ("버그 알리기…", lambda i: self.report_bug()),
+                          (None, None),
+                          ("메모 버리기…", lambda i: win._on_delete(None))):
             item = Gtk.SeparatorMenuItem() if label is None else Gtk.MenuItem(label=label)
             if cb:
                 item.connect("activate", cb)
