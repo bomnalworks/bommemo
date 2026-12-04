@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keys  # noqa: E402
 import notes  # noqa: E402
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 BUG_MAIL = "contact@bomnalworks.com"
 
 APP_ID = "com.bomnalworks.memo"

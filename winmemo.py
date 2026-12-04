@@ -23,7 +23,7 @@ from urllib.parse import quote
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import notes  # noqa: E402
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 BUG_MAIL = "contact@bomnalworks.com"
 IS_WIN = sys.platform == "win32"
 
@@ -494,12 +494,19 @@ class Note:
         self.win.withdraw()
 
     def flash(self, times=6):
+        """주황색으로 몇 번 깜빡인 뒤 반드시 원래 색으로 돌아온다.
+        검색어를 칠 때마다 다시 불리므로, 앞서 돌던 깜빡임은 멈추고 새로 시작한다."""
+        if getattr(self, "flash_job", None):
+            self.win.after_cancel(self.flash_job)
+            self.flash_job = None
+
         def step(n):
+            self.flash_job = None
             if not self.win.winfo_exists():
                 return
-            self.apply_color(flash=(n % 2 == 0))
+            self.apply_color(flash=(n > 0 and n % 2 == 0))  # n=0(마지막)은 항상 원래 색
             if n > 0:
-                self.win.after(250, step, n - 1)
+                self.flash_job = self.win.after(250, step, n - 1)
         step(times)
 
     def ask_delete(self):
@@ -926,6 +933,14 @@ class App:
             step[0] = "제목"
             self.rename(n, "시험/이름?")
             assert n.name == "시험-이름-.md", n.name
+            step[0] = "깜빡임"
+            n.flash(4)
+            n.flash(4)  # 검색어를 칠 때처럼 겹쳐 불러도
+            t0 = time.time()
+            while time.time() - t0 < 2.0:  # 4번 x 0.25초가 끝날 때까지 화면을 돌린다
+                self.root.update()
+                time.sleep(0.05)
+            assert n.frame.cget("bg") == n.colors()[1], "깜빡임 뒤 색이 안 돌아옴: " + n.frame.cget("bg")
             step[0] = "검색"
             self.open_search()
             step[0] = "숨기기"
