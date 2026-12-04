@@ -1,0 +1,958 @@
+"""봄날 메모 — 윈도우판 (tkinter). 규칙은 리눅스판과 같은 notes.py 를 쓴다.
+
+리눅스판(bommemo.py, GTK)과 같은 것: 메모 = ~/메모 의 .md 파일, 띠 끌어 옮기기, 더블클릭 접기(정사각형+첫 글자+툴팁),
+핀(항상 위), 색, ＋/✕, 검색 깜빡임, 트레이 아이콘, 전역 단축키, F2 제목 바꾸기, 버그 알리기.
+윈도우는 윈도우 키 조합을 시스템이 많이 쓰므로 기본 단축키는 Ctrl+Alt 조합이다.
+
+python winmemo.py              실행
+python winmemo.py --selftest   창을 만들고 기능을 한 번씩 돌린 뒤 끝냄(빌드 확인용)
+"""
+import json
+import os
+import platform
+import queue
+import shutil
+import sys
+import threading
+import time
+import tkinter as tk
+import webbrowser
+from tkinter import messagebox, simpledialog
+from urllib.parse import quote
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import notes  # noqa: E402
+
+VERSION = "0.3.0"
+BUG_MAIL = "contact@bomnalworks.com"
+IS_WIN = sys.platform == "win32"
+
+HOME = os.path.expanduser("~")
+NOTES_DIR = os.environ.get("BOMMEMO_DIR") or os.path.join(HOME, "메모")
+if IS_WIN:
+    _base = os.environ.get("APPDATA") or os.path.join(HOME, "AppData", "Roaming")
+    CONF_DIR = os.path.join(_base, "bommemo")
+    TRASH_DIR = os.path.join(CONF_DIR, "휴지통")
+else:
+    CONF_DIR = os.path.join(HOME, ".config", "bommemo-tk")
+    TRASH_DIR = os.path.join(HOME, ".local", "share", "bommemo-tk", "휴지통")
+STATE_FILE = os.path.join(CONF_DIR, "state.json")
+SETTINGS_FILE = os.path.join(CONF_DIR, "settings.json")
+
+SQUARE = 72
+DEFAULT_W, DEFAULT_H = 260, 240
+COLORS = [  # (이름, 바탕, 띠)
+    ("노랑", "#FFF6A8", "#F2E27A"),
+    ("분홍", "#FFD9E2", "#F5B8C6"),
+    ("하늘", "#D6ECFF", "#B3D7F5"),
+    ("연두", "#DDF2CF", "#BFE0A8"),
+    ("아이보리", "#F7F4ED", "#D8C4A7"),
+]
+FLASH = "#FF9F43"
+INK = "#3A322C"
+BROWN = "#514238"
+FONT = "맑은 고딕" if IS_WIN else "Noto Sans CJK KR"
+
+# 동작 이름, 기본 단축키 (윈도우 키 조합은 시스템 몫이 많아 Ctrl+Alt)
+ACTIONS = [
+    ("new", "새 메모", "Ctrl+Alt+N"),
+    ("show", "메모 모두 보이기", "Ctrl+Alt+M"),
+    ("hide", "메모 모두 숨기기", "Ctrl+Alt+H"),
+    ("search", "검색", "Ctrl+Alt+F"),
+]
+
+WELCOME = """봄날 메모 사용법
+위쪽 띠를 끌면 옮겨집니다.
+띠를 더블클릭하면 작은 정사각형으로 접힙니다. 다시 더블클릭하면 펼쳐집니다.
+접힌 상태에서 마우스를 올리면 내용 일부가 보입니다.
+'핀'을 누르면 항상 다른 창 위에 떠 있습니다.
+＋ 새 메모 / 색 바꾸기 / ✕ 버리기 / F2 제목 바꾸기
+단축키: Ctrl+Alt+N 새 메모, Ctrl+Alt+M 모두 보이기, Ctrl+Alt+H 모두 숨기기, Ctrl+Alt+F 검색
+메모는 내 문서가 아니라 사용자 폴더의 '메모' 폴더에 글 파일로 저장됩니다.
+"""
+
+
+def load_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def write_atomic(path, text):
+    """메모 폴더에 임시 파일을 남기지 않게(폰으로 동기화되지 않게) 설정 폴더에서 쓰고 옮긴다."""
+    os.makedirs(CONF_DIR, exist_ok=True)
+    tmp = os.path.join(CONF_DIR, "writing.tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    try:
+        os.replace(tmp, path)
+    except OSError:  # 드라이브가 다르면 replace 가 안 된다
+        shutil.copyfile(tmp, path)
+        os.remove(tmp)
+
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def autostart_get():
+    if not IS_WIN:
+        return False
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, "BomnalMemo")
+            return True
+    except OSError:
+        return False
+
+
+def autostart_set(on):
+    """윈도우에 로그인할 때 자동 실행(현재 사용자만, 관리자 권한 필요 없음)."""
+    if not IS_WIN or not getattr(sys, "frozen", False):
+        return
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if on:
+            winreg.SetValueEx(k, "BomnalMemo", 0, winreg.REG_SZ, f'"{sys.executable}"')
+        else:
+            try:
+                winreg.DeleteValue(k, "BomnalMemo")
+            except OSError:
+                pass
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().replace("\r\n", "\n")
+    except OSError:
+        return None
+
+
+# ---------------------------------------------------------------- 전역 단축키 (윈도우)
+class Hotkeys:
+    """RegisterHotKey 로 전역 단축키를 잡는다. 메시지 루프는 따로 도는 스레드에 둔다."""
+    MODS = {"CTRL": 0x2, "ALT": 0x1, "SHIFT": 0x4, "WIN": 0x8}
+    NOREPEAT = 0x4000
+    WM_HOTKEY = 0x0312
+    WM_APP_RELOAD = 0x8001
+
+    def __init__(self, post):
+        self.post = post  # post(action) — tk 쪽 큐에 넣는다
+        self.wanted = {}  # action -> "Ctrl+Alt+N"
+        self.failed = []
+        self.thread_id = None
+        self.ready = threading.Event()
+
+    @staticmethod
+    def parse(text):
+        mods, key = 0, None
+        for part in [p.strip().upper() for p in text.split("+") if p.strip()]:
+            if part in ("CTRL", "CONTROL"):
+                mods |= Hotkeys.MODS["CTRL"]
+            elif part in Hotkeys.MODS:
+                mods |= Hotkeys.MODS[part]
+            elif len(part) == 1 and part.isalnum():
+                key = ord(part)
+            elif part.startswith("F") and part[1:].isdigit():
+                key = 0x70 + int(part[1:]) - 1
+            else:
+                return None
+        if key is None or not (mods & (Hotkeys.MODS["CTRL"] | Hotkeys.MODS["ALT"] | Hotkeys.MODS["WIN"])):
+            return None
+        return mods, key
+
+    def start(self, wanted):
+        self.wanted = dict(wanted)
+        if not IS_WIN:
+            return
+        threading.Thread(target=self._loop, daemon=True).start()
+        self.ready.wait(2)
+
+    def reload(self, wanted):
+        self.wanted = dict(wanted)
+        if IS_WIN and self.thread_id:
+            import ctypes
+            ctypes.windll.user32.PostThreadMessageW(self.thread_id, self.WM_APP_RELOAD, 0, 0)
+            time.sleep(0.2)
+
+    def _register_all(self, user32, ids):
+        for i in list(ids):
+            user32.UnregisterHotKey(None, i)
+        ids.clear()
+        self.failed = []
+        for n, (action, text) in enumerate(self.wanted.items(), start=1):
+            parsed = self.parse(text) if text else None
+            if not parsed:
+                continue
+            if user32.RegisterHotKey(None, n, parsed[0] | self.NOREPEAT, parsed[1]):
+                ids[n] = action
+            else:
+                self.failed.append(text)
+
+    def _loop(self):
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        self.thread_id = kernel32.GetCurrentThreadId()
+        ids = {}
+        msg = wintypes.MSG()
+        user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)  # 스레드 메시지 큐 만들기
+        self._register_all(user32, ids)
+        self.ready.set()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == self.WM_HOTKEY and msg.wParam in ids:
+                self.post(ids[msg.wParam])
+            elif msg.message == self.WM_APP_RELOAD:
+                self._register_all(user32, ids)
+
+
+# ---------------------------------------------------------------- 메모 창
+class Note:
+    def __init__(self, app, name, st):
+        self.app = app
+        self.name = name
+        self.st = st
+        self.dirty = False
+        self.save_job = None
+        self.last_disk = None
+        self.conflicts = []
+        self.drag = None
+        self.press_xy = None
+
+        self.win = tk.Toplevel(app.root)
+        self.win.withdraw()
+        self.win.overrideredirect(True)  # 테두리·작업 표시줄 없이
+        self.win.attributes("-topmost", bool(st.get("pinned")))
+
+        self.frame = tk.Frame(self.win, bd=1, relief="solid", highlightthickness=0)
+        self.frame.pack(fill="both", expand=True)
+
+        # 위쪽 띠
+        self.bar = tk.Frame(self.frame)
+        self.bar.pack(side="top", fill="x")
+        self.title = tk.Label(self.bar, anchor="w", justify="left", font=(FONT, 9, "bold"), fg=INK,
+                              wraplength=150)
+        self.title.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        self.warn = tk.Label(self.bar, text="⚠", fg="#B03A2E", font=(FONT, 9, "bold"))
+        self.btns = []
+        for text, cmd, tip in (("✕", self.ask_delete, "버리기"), ("＋", lambda: self.app.new_note(self), "새 메모"),
+                               ("색", self.color_menu, "색 바꾸기"), ("핀", self.toggle_pin, "항상 위")):
+            b = tk.Label(self.bar, text=text, fg=BROWN, font=(FONT, 9), padx=4, cursor="hand2")
+            b.pack(side="right")
+            b.bind("<Button-1>", lambda e, c=cmd: c())
+            Tip(b, lambda t=tip: t)
+            self.btns.append(b)
+        self.pin_btn = self.btns[-1]
+
+        # 본문
+        self.body = tk.Frame(self.frame)
+        self.body.pack(side="top", fill="both", expand=True)
+        self.text = tk.Text(self.body, wrap="word", bd=0, highlightthickness=0, padx=6, pady=4,
+                            font=(FONT, 10), fg=INK, insertbackground=INK, undo=True)
+        self.text.pack(fill="both", expand=True)
+        self.grip = tk.Label(self.body, text="◢", fg="#999", cursor="size_nw_se" if not IS_WIN else "size_nw_se")
+        self.grip.place(relx=1.0, rely=1.0, anchor="se")
+
+        # 접힌 모양
+        self.square = tk.Label(self.frame, font=(FONT, 26, "bold"), fg=BROWN)
+        self.square_tip = Tip(self.square, lambda: notes.note_tooltip(self.get_text(), self.name))
+
+        for w in (self.bar, self.title, self.square):
+            w.bind("<ButtonPress-1>", self._press)
+            w.bind("<B1-Motion>", self._motion)
+            w.bind("<Double-Button-1>", lambda e: self.set_collapsed(not self.st.get("collapsed")))
+            w.bind("<Button-3>", lambda e: self.app.popup(self, e))
+        self.grip.bind("<ButtonPress-1>", self._grip_press)
+        self.grip.bind("<B1-Motion>", self._grip_motion)
+        self.text.bind("<<Modified>>", self._modified)
+        self.text.bind("<F2>", lambda e: (self.ask_title(), "break")[1])
+        self.text.bind("<Control-f>", lambda e: (self.app.open_search(), "break")[1])
+        self.text.bind("<Control-n>", lambda e: (self.app.new_note(self), "break")[1])
+        self.text.bind("<FocusOut>", lambda e: self.win.after(300, self.maybe_autotitle))
+        self.win.bind("<Button-3>", lambda e: self.app.popup(self, e))
+
+        self.load()
+        self.apply_color()
+        self.apply_pin()
+        self.set_collapsed(bool(st.get("collapsed")), user=False)
+        x, y = st.get("x"), st.get("y")
+        if x is None:
+            n = len(app.notes)
+            x, y = 80 + 30 * (n % 10), 80 + 30 * (n % 10)
+            st["x"], st["y"] = x, y
+        self.place()
+        if not st.get("hidden"):
+            self.win.deiconify()
+
+    # ---- 파일 ----
+    @property
+    def path(self):
+        return os.path.join(NOTES_DIR, self.name)
+
+    def get_text(self):
+        return self.text.get("1.0", "end-1c")
+
+    def load(self):
+        t = read_text(self.path)
+        if t is None:
+            return
+        self.last_disk = t
+        self.text.delete("1.0", "end")
+        self.text.insert("1.0", t)
+        self.text.edit_reset()
+        self.text.edit_modified(False)
+        self.dirty = False
+        self.refresh()
+
+    def reload_from_disk(self):
+        t = read_text(self.path)
+        if t is None or t == self.last_disk:
+            return
+        if self.dirty and t != self.get_text():
+            # 여기서 고치는 중에 다른 기기에서도 바뀜 → 저쪽 내용을 사본으로 남긴다
+            stem, ext = os.path.splitext(self.name)
+            copy = notes.unique_name(f"{stem} (다른 기기 {time.strftime('%m%d-%H%M')})",
+                                     set(os.listdir(NOTES_DIR)), ext or ".md")
+            write_atomic(os.path.join(NOTES_DIR, copy), t)
+            self.last_disk = t
+            self.save_now()
+            return
+        if t != self.get_text():
+            pos = self.text.index("insert")
+            self.load()
+            self.text.mark_set("insert", pos)
+        else:
+            self.last_disk = t
+
+    def _modified(self, e=None):
+        if not self.text.edit_modified():
+            return
+        self.text.edit_modified(False)
+        self.dirty = True
+        self.refresh()
+        if self.save_job:
+            self.win.after_cancel(self.save_job)
+        self.save_job = self.win.after(700, self.save_now)
+
+    def save_now(self):
+        if self.save_job:
+            self.win.after_cancel(self.save_job)
+            self.save_job = None
+        if not self.dirty:
+            return
+        t = self.get_text()
+        write_atomic(self.path, t)
+        self.last_disk = t
+        self.dirty = False
+
+    # ---- 제목 ----
+    def refresh(self):
+        t = self.get_text()
+        title = notes.display_title(t, self.name)
+        self.title.config(text=title + ("" if not self.conflicts else ""))
+        self.square.config(text=notes.initial_of(title))
+
+    def set_conflicts(self, names):
+        self.conflicts = names
+        if names:
+            self.warn.pack(side="left", before=self.title)
+            Tip(self.warn, lambda: "다른 기기와 동시에 고친 사본이 있습니다:\n" + "\n".join(self.conflicts)
+                + "\n폴더를 열어 내용을 합친 뒤 사본을 지우세요.")
+        else:
+            self.warn.pack_forget()
+
+    def ask_title(self):
+        cur = notes.display_title(self.get_text(), self.name)
+        new = simpledialog.askstring("제목 바꾸기", "폰(Markor)에서도 이 이름으로 보입니다.",
+                                     initialvalue=cur, parent=self.win)
+        if new is not None:
+            self.app.rename(self, new)
+
+    def maybe_autotitle(self):
+        if not notes.is_auto_name(self.name):
+            return
+        first = notes.title_of(self.get_text(), self.name)
+        if first != "새 메모" and notes.safe_stem(first):
+            self.save_now()
+            self.app.rename(self, first)
+
+    # ---- 모양 ----
+    def colors(self):
+        for name, bg, bar in COLORS:
+            if name == self.st.get("color"):
+                return bg, bar
+        return COLORS[0][1], COLORS[0][2]
+
+    def apply_color(self, flash=False):
+        bg, bar = self.colors()
+        if flash:
+            bg = bar = FLASH
+        self.frame.config(bg=bar, highlightbackground=bar)
+        for w in (self.bar, self.title, self.warn, *self.btns):
+            w.config(bg=bar)
+        for w in (self.body, self.text, self.grip, self.square):
+            w.config(bg=bg)
+        self.pin_btn.config(bg="#C9B98F" if self.st.get("pinned") and not flash else bar)
+
+    def color_menu(self):
+        m = tk.Menu(self.win, tearoff=0)
+        for name, _, _ in COLORS:
+            m.add_command(label=name, command=lambda n=name: self.set_color(n))
+        m.tk_popup(self.win.winfo_pointerx(), self.win.winfo_pointery())
+
+    def set_color(self, name):
+        self.st["color"] = name
+        self.apply_color()
+        self.app.save_state()
+
+    def toggle_pin(self):
+        self.st["pinned"] = not self.st.get("pinned")
+        self.apply_pin()
+        self.app.save_state()
+
+    def apply_pin(self):
+        self.win.attributes("-topmost", bool(self.st.get("pinned")))
+        self.apply_color()
+
+    def place(self):
+        if self.st.get("collapsed"):
+            w = h = SQUARE
+        else:
+            w, h = self.st.get("w", DEFAULT_W), self.st.get("h", DEFAULT_H)
+        self.win.geometry(f"{w}x{h}+{self.st['x']}+{self.st['y']}")
+
+    def set_collapsed(self, collapsed, user=True):
+        if user and collapsed:
+            self.save_now()
+            self.maybe_autotitle()
+        self.st["collapsed"] = collapsed
+        if collapsed:
+            self.bar.pack_forget()
+            self.body.pack_forget()
+            self.square.pack(fill="both", expand=True)
+        else:
+            self.square.pack_forget()
+            self.bar.pack(side="top", fill="x")
+            self.body.pack(side="top", fill="both", expand=True)
+        self.place()
+        if user:
+            self.app.save_state()
+
+    # ---- 끌기·크기 ----
+    def _press(self, e):
+        self.drag = (e.x_root - self.win.winfo_x(), e.y_root - self.win.winfo_y())
+
+    def _motion(self, e):
+        if not self.drag:
+            return
+        x, y = e.x_root - self.drag[0], e.y_root - self.drag[1]
+        self.st["x"], self.st["y"] = x, y
+        self.win.geometry(f"+{x}+{y}")
+        self.app.save_state()
+
+    def _grip_press(self, e):
+        self.press_xy = (e.x_root, e.y_root, self.win.winfo_width(), self.win.winfo_height())
+
+    def _grip_motion(self, e):
+        x0, y0, w0, h0 = self.press_xy
+        w, h = max(140, w0 + e.x_root - x0), max(90, h0 + e.y_root - y0)
+        self.st["w"], self.st["h"] = w, h
+        self.win.geometry(f"{w}x{h}")
+        self.app.save_state()
+
+    # ---- 보이기·숨기기 ----
+    def reveal(self, focus=False):
+        self.st["hidden"] = False
+        self.place()
+        self.win.deiconify()
+        self.win.lift()
+        if focus:
+            self.win.focus_force()
+            self.text.focus_set()
+
+    def conceal(self):
+        self.maybe_autotitle()
+        self.save_now()
+        self.st["hidden"] = True
+        self.win.withdraw()
+
+    def flash(self, times=6):
+        def step(n):
+            if not self.win.winfo_exists():
+                return
+            self.apply_color(flash=(n % 2 == 0))
+            if n > 0:
+                self.win.after(250, step, n - 1)
+        step(times)
+
+    def ask_delete(self):
+        title = notes.display_title(self.get_text(), self.name)
+        if messagebox.askyesno("메모 버리기", f"'{title}' 메모를 버릴까요?\n휴지통 폴더로 옮겨지고, 폰에서도 사라집니다.",
+                               parent=self.win):
+            self.app.trash(self)
+
+    def destroy(self):
+        self.win.destroy()
+
+
+class Tip:
+    """마우스를 올리면 뜨는 작은 설명."""
+    def __init__(self, widget, text_fn):
+        self.widget, self.text_fn, self.tw, self.job = widget, text_fn, None, None
+        widget.bind("<Enter>", self._enter, add="+")
+        widget.bind("<Leave>", self._leave, add="+")
+        widget.bind("<ButtonPress>", self._leave, add="+")
+
+    def _enter(self, e):
+        self.job = self.widget.after(500, self._show)
+
+    def _show(self):
+        text = self.text_fn()
+        if not text:
+            return
+        self.tw = tk.Toplevel(self.widget)
+        self.tw.overrideredirect(True)
+        self.tw.attributes("-topmost", True)
+        tk.Label(self.tw, text=text, justify="left", bg="#FFFFF0", fg=INK, bd=1, relief="solid",
+                 wraplength=280, font=(FONT, 9), padx=6, pady=4).pack()
+        x = self.widget.winfo_rootx() + 10
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        self.tw.geometry(f"+{x}+{y}")
+
+    def _leave(self, e=None):
+        if self.job:
+            self.widget.after_cancel(self.job)
+            self.job = None
+        if self.tw:
+            self.tw.destroy()
+            self.tw = None
+
+
+# ---------------------------------------------------------------- 앱
+class App:
+    def __init__(self, selftest=False):
+        self.selftest = selftest
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.root.title("봄날 메모")
+        self.queue = queue.Queue()
+        self.notes = {}  # 파일 이름 -> Note
+        self.state = load_json(STATE_FILE, {})
+        self.settings = load_json(SETTINGS_FILE, {})
+        self.keys = {a: self.settings.get("keys", {}).get(a, d) for a, _, d in ACTIONS}
+        self.save_job = None
+        self.search_win = None
+        self.tray = None
+        self.mtimes = {}
+
+        first = not os.path.isdir(NOTES_DIR)
+        os.makedirs(NOTES_DIR, exist_ok=True)
+        if first or not any(notes.is_note_file(n) for n in os.listdir(NOTES_DIR)):
+            write_atomic(os.path.join(NOTES_DIR, "봄날 메모 사용법.md"), WELCOME)
+
+        if not self.settings.get("autostart_asked") and not selftest:
+            autostart_set(True)  # 처음 한 번은 켜 둔다(설정에서 끌 수 있음)
+            self.settings["autostart_asked"] = True
+            save_json(SETTINGS_FILE, self.settings)
+        self.hotkeys = Hotkeys(self.queue.put)
+        self.hotkeys.start(self.keys)
+        if self.hotkeys.failed and not selftest:
+            self.root.after(1500, lambda: messagebox.showwarning(
+                "봄날 메모", "다른 프로그램이 쓰고 있어 등록하지 못한 단축키:\n" + "\n".join(self.hotkeys.failed)
+                + "\n\n트레이 아이콘 → 설정에서 바꿔 주세요."))
+        self.make_tray()
+        self.rescan()
+        self.root.after(100, self._drain)
+        self.root.after(2000, self._poll)
+
+    # ---- 다른 스레드(단축키·트레이)에서 온 일 ----
+    def _drain(self):
+        try:
+            while True:
+                action = self.queue.get_nowait()
+                {"new": self.new_note, "show": self.show_all, "hide": self.hide_all, "search": self.open_search,
+                 "toggle": self.toggle_all, "settings": self.open_settings, "bug": self.report_bug,
+                 "folder": self.open_folder, "quit": self.quit}.get(action, lambda: None)()
+        except queue.Empty:
+            pass
+        self.root.after(100, self._drain)
+
+    # ---- 폴더 ----
+    def _poll(self):
+        try:
+            sig = {n: os.path.getmtime(os.path.join(NOTES_DIR, n)) for n in os.listdir(NOTES_DIR)}
+        except OSError:
+            sig = self.mtimes
+        if sig != self.mtimes:
+            self.mtimes = sig
+            self.rescan()
+        self.root.after(2000, self._poll)
+
+    def rescan(self):
+        try:
+            names = os.listdir(NOTES_DIR)
+        except OSError:
+            return
+        files = sorted(n for n in names if notes.is_note_file(n))
+        conflicts = {}
+        for n in names:
+            orig = notes.conflict_original(n)
+            if orig:
+                conflicts.setdefault(orig, []).append(n)
+        for n in files:
+            if n in self.notes:
+                self.notes[n].reload_from_disk()
+            else:
+                st = self.state.setdefault(n, {})
+                self.notes[n] = Note(self, n, st)
+            self.notes[n].set_conflicts(conflicts.get(n, []))
+        for n in list(self.notes):
+            if n not in files and not self.notes[n].dirty:
+                self.notes.pop(n).destroy()
+                self.state.pop(n, None)
+        self.save_state()
+
+    def open_folder(self):
+        if IS_WIN:
+            os.startfile(NOTES_DIR)
+        else:
+            webbrowser.open("file://" + NOTES_DIR)
+
+    # ---- 메모 ----
+    def new_note(self, near=None):
+        name = notes.new_filename(set(os.listdir(NOTES_DIR)))
+        write_atomic(os.path.join(NOTES_DIR, name), "")
+        st = self.state.setdefault(name, {})
+        if near is not None:
+            st["x"], st["y"] = near.st.get("x", 80) + 30, near.st.get("y", 80) + 30
+            st["color"] = near.st.get("color")
+        else:
+            x = self.root.winfo_pointerx() - 40
+            y = self.root.winfo_pointery() - 10
+            st["x"], st["y"] = max(0, x), max(0, y)
+        note = Note(self, name, st)
+        self.notes[name] = note
+        self.mtimes[name] = os.path.getmtime(note.path)
+        note.reveal(focus=True)
+        self.save_state()
+        return note
+
+    def rename(self, note, title):
+        stem = notes.safe_stem(title)
+        ext = os.path.splitext(note.name)[1] or ".md"
+        if not stem or stem + ext == note.name:
+            return
+        new = notes.unique_name(stem, set(os.listdir(NOTES_DIR)) - {note.name}, ext)
+        note.save_now()
+        os.replace(note.path, os.path.join(NOTES_DIR, new))
+        old = note.name
+        note.name = new
+        self.notes[new] = self.notes.pop(old, note)
+        self.state[new] = self.state.pop(old, note.st)
+        self.mtimes.pop(old, None)
+        self.mtimes[new] = os.path.getmtime(note.path)
+        note.refresh()
+        self.save_state()
+
+    def trash(self, note):
+        note.save_now()
+        os.makedirs(TRASH_DIR, exist_ok=True)
+        dest = os.path.join(TRASH_DIR, time.strftime("%Y%m%d-%H%M%S-") + note.name)
+        shutil.move(note.path, dest)
+        self.notes.pop(note.name, None)
+        self.state.pop(note.name, None)
+        note.destroy()
+        self.save_state()
+
+    def visible_notes(self):
+        return [n for n in self.notes.values() if not n.st.get("hidden")]
+
+    def show_all(self):
+        for n in self.notes.values():
+            n.reveal()
+        self.save_state()
+
+    def hide_all(self):
+        for n in self.notes.values():
+            n.conceal()
+        self.save_state()
+
+    def toggle_all(self):
+        (self.hide_all if self.visible_notes() else self.show_all)()
+
+    def save_state(self):
+        if self.save_job:
+            self.root.after_cancel(self.save_job)
+        self.save_job = self.root.after(500, lambda: save_json(STATE_FILE, self.state))
+
+    # ---- 검색 ----
+    def open_search(self):
+        if self.search_win and self.search_win.winfo_exists():
+            self.search_win.deiconify()
+            self.search_win.lift()
+            self.search_win.focus_force()
+            return
+        w = tk.Toplevel(self.root)
+        w.title("봄날 메모 검색")
+        w.attributes("-topmost", True)
+        w.resizable(False, False)
+        var = tk.StringVar()
+        e = tk.Entry(w, textvariable=var, font=(FONT, 14), width=28)
+        e.pack(padx=10, pady=(10, 4))
+        info = tk.Label(w, text="찾을 말 · 엔터 = 찾은 메모 모두 펼치기 · Esc = 닫기", font=(FONT, 9), fg="#777")
+        info.pack(padx=10, pady=(0, 10))
+        found = []
+        job = [None]
+
+        def run():
+            found.clear()
+            q = var.get()
+            for n in self.notes.values():
+                if notes.matches(n.get_text() + "\n" + notes.display_title(n.get_text(), n.name), q):
+                    found.append(n)
+                    n.reveal()
+                    n.flash()
+            info.config(text=f"{len(found)}개 찾음 · 엔터 = 모두 펼치기 · Esc = 닫기" if q.strip()
+                        else "찾을 말 · 엔터 = 찾은 메모 모두 펼치기 · Esc = 닫기")
+            w.lift()
+
+        def changed(*a):
+            if job[0]:
+                w.after_cancel(job[0])
+            job[0] = w.after(300, run)
+
+        def enter(e=None):
+            run()
+            for n in found:
+                if n.st.get("collapsed"):
+                    n.set_collapsed(False)
+            if found:
+                w.destroy()
+                found[0].reveal(focus=True)
+
+        var.trace_add("write", changed)
+        e.bind("<Return>", enter)
+        w.bind("<Escape>", lambda ev: w.destroy())
+        w.update_idletasks()
+        x = (w.winfo_screenwidth() - w.winfo_width()) // 2
+        w.geometry(f"+{x}+{w.winfo_screenheight() // 4}")
+        w.focus_force()
+        e.focus_set()
+        self.search_win = w
+
+    # ---- 설정 ----
+    def open_settings(self):
+        w = tk.Toplevel(self.root)
+        w.title("봄날 메모 설정")
+        w.attributes("-topmost", True)
+        w.resizable(False, False)
+        tk.Label(w, text="단축키", font=(FONT, 11, "bold")).grid(row=0, column=0, columnspan=2, sticky="w",
+                                                                padx=12, pady=(12, 4))
+        tk.Label(w, text="버튼을 누른 뒤 원하는 키 조합을 누르세요. Esc = 취소, Backspace = 지우기.\n"
+                         "Ctrl 이나 Alt 가 들어가야 합니다. 윈도우 키 조합은 시스템이 많이 써서 막힐 수 있습니다.",
+                 justify="left", fg="#666", font=(FONT, 9)).grid(row=1, column=0, columnspan=2, sticky="w", padx=12)
+        btns = {}
+
+        def capture(action):
+            b = btns[action]
+            b.config(text="키를 누르세요…")
+            b.focus_set()
+
+            def on_key(e):
+                if e.keysym in ("Control_L", "Control_R", "Alt_L", "Alt_R", "Shift_L", "Shift_R",
+                                "Win_L", "Win_R", "Super_L", "Super_R"):
+                    return "break"
+                if e.keysym == "Escape":
+                    done(self.keys[action])
+                    return "break"
+                if e.keysym == "BackSpace":
+                    done("")
+                    return "break"
+                parts = []
+                if e.state & 0x4:
+                    parts.append("Ctrl")
+                if e.state & 0x20000 or e.state & 0x8:
+                    parts.append("Alt")
+                if e.state & 0x1:
+                    parts.append("Shift")
+                key = e.keysym.upper() if len(e.keysym) == 1 else e.keysym
+                text = "+".join(parts + [key])
+                if Hotkeys.parse(text) is None:
+                    b.config(text="Ctrl/Alt 를 같이 누르세요")
+                    return "break"
+                other = [n for a, n, _ in ACTIONS if a != action and self.keys.get(a) == text]
+                if other:
+                    b.config(text=f"'{other[0]}'과 겹칩니다")
+                    return "break"
+                done(text)
+                return "break"
+
+            def done(text):
+                b.unbind("<KeyPress>")
+                self.keys[action] = text
+                b.config(text=text or "(없음)")
+                self.settings.setdefault("keys", {})[action] = text
+                save_json(SETTINGS_FILE, self.settings)
+                self.hotkeys.reload(self.keys)
+                if text and text in self.hotkeys.failed:
+                    messagebox.showwarning("봄날 메모", f"{text} 는 다른 프로그램이 쓰고 있어 등록하지 못했습니다.",
+                                           parent=w)
+
+            b.bind("<KeyPress>", on_key)
+
+        for i, (action, label, _) in enumerate(ACTIONS, start=2):
+            tk.Label(w, text=label, font=(FONT, 10)).grid(row=i, column=0, sticky="w", padx=12, pady=3)
+            b = tk.Button(w, text=self.keys.get(action) or "(없음)", width=18, font=(FONT, 10),
+                          command=lambda a=action: capture(a))
+            b.grid(row=i, column=1, sticky="e", padx=12, pady=3)
+            btns[action] = b
+        r = len(ACTIONS) + 2
+        tk.Label(w, text="메모 폴더", font=(FONT, 11, "bold")).grid(row=r, column=0, columnspan=2, sticky="w",
+                                                                   padx=12, pady=(12, 2))
+        tk.Label(w, text=NOTES_DIR, font=(FONT, 9)).grid(row=r + 1, column=0, sticky="w", padx=12)
+        tk.Button(w, text="폴더 열기", command=self.open_folder).grid(row=r + 1, column=1, sticky="e", padx=12)
+        tk.Label(w, text=f"버린 메모: {TRASH_DIR}", fg="#666", font=(FONT, 9)).grid(
+            row=r + 2, column=0, columnspan=2, sticky="w", padx=12, pady=(2, 0))
+        auto = tk.BooleanVar(value=autostart_get())
+        tk.Checkbutton(w, text="윈도우에 로그인하면 자동으로 켜기", variable=auto, font=(FONT, 10),
+                       command=lambda: autostart_set(auto.get()),
+                       state="normal" if IS_WIN else "disabled").grid(row=r + 3, column=0, columnspan=2,
+                                                                      sticky="w", padx=8, pady=(8, 0))
+        r += 1
+        tk.Label(w, text=f"봄날 메모 {VERSION} · bomnalworks.com", fg="#888", font=(FONT, 9)).grid(
+            row=r + 3, column=0, columnspan=2, sticky="w", padx=12, pady=(10, 12))
+
+    # ---- 메뉴 ----
+    def popup(self, note, e):
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label="제목 바꾸기 (F2)", command=note.ask_title)
+        m.add_command(label="새 메모", command=lambda: self.new_note(note))
+        m.add_command(label="검색", command=self.open_search)
+        m.add_command(label="모두 숨기기", command=self.hide_all)
+        m.add_command(label="메모 폴더 열기", command=self.open_folder)
+        m.add_separator()
+        m.add_command(label="설정…", command=self.open_settings)
+        m.add_command(label="버그 알리기…", command=self.report_bug)
+        m.tk_popup(e.x_root, e.y_root)
+
+    def make_tray(self):
+        try:
+            import pystray
+            from PIL import Image
+        except ImportError:
+            return
+        here = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+        try:
+            img = Image.open(os.path.join(here, "bommemo.png"))
+        except OSError:
+            img = Image.new("RGB", (64, 64), "#FFF6A8")
+        P = self.queue.put
+        menu = pystray.Menu(
+            pystray.MenuItem("모두 보이기/숨기기", lambda: P("toggle"), default=True, visible=False),
+            pystray.MenuItem("모두 보이기", lambda: P("show")),
+            pystray.MenuItem("모두 숨기기", lambda: P("hide")),
+            pystray.MenuItem("새 메모", lambda: P("new")),
+            pystray.MenuItem("검색", lambda: P("search")),
+            pystray.MenuItem("메모 폴더 열기", lambda: P("folder")),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("설정…", lambda: P("settings")),
+            pystray.MenuItem("버그 알리기…", lambda: P("bug")),
+            pystray.MenuItem("끝내기", lambda: P("quit")),
+        )
+        self.tray = pystray.Icon("bommemo", img, "봄날 메모", menu)
+        self.tray.run_detached()
+
+    def report_bug(self):
+        subject = "[봄날메모] 버그: "
+        body = ("어떤 일이 있었나요?\n\n\n어떻게 하면 다시 생기나요?\n\n\n"
+                f"---\n봄날 메모 {VERSION} / {platform.system()} {platform.release()}\n")
+        webbrowser.open(f"mailto:{BUG_MAIL}?subject={quote(subject)}&body={quote(body)}")
+
+    def quit(self):
+        for n in list(self.notes.values()):
+            n.save_now()
+            n.maybe_autotitle()
+        save_json(STATE_FILE, self.state)
+        if self.tray:
+            self.tray.stop()
+        self.root.destroy()
+
+    def run(self):
+        if self.selftest:
+            self.root.after(500, self._selftest)
+        self.root.mainloop()
+
+    def _selftest(self):
+        """빌드 확인: 창 만들기·쓰기·접기·제목·검색·숨기기·버리기를 한 번씩 돌린다."""
+        log = []
+        try:
+            n = self.new_note()
+            n.text.insert("1.0", "자체 시험 메모\n둘째 줄")
+            n._modified()
+            n.save_now()
+            assert read_text(n.path) == "자체 시험 메모\n둘째 줄"
+            n.set_collapsed(True)
+            assert n.name == "자체 시험 메모.md", n.name
+            n.set_collapsed(False)
+            self.rename(n, "시험/이름?")
+            assert n.name == "시험-이름-.md", n.name
+            self.open_search()
+            self.hide_all()
+            assert not self.visible_notes()
+            self.show_all()
+            assert self.visible_notes()
+            self.open_settings()
+            self.trash(n)
+            assert not os.path.exists(os.path.join(NOTES_DIR, "시험-이름-.md"))
+            log.append("SELFTEST OK")
+        except Exception as ex:  # noqa: BLE001
+            import traceback
+            log.append("SELFTEST FAIL " + repr(ex))
+            log.append(traceback.format_exc())
+        print("\n".join(log), flush=True)
+        with open(os.path.join(CONF_DIR, "selftest.txt"), "w", encoding="utf-8") as f:
+            f.write("\n".join(log))
+        self.quit()
+
+
+def single_instance():
+    """두 번 실행되지 않게(윈도우: 이름 있는 뮤텍스). 이미 떠 있으면 그쪽 메모를 모두 보이게 할 방법이 없으니 안내만."""
+    if not IS_WIN:
+        return True
+    import ctypes
+    ctypes.windll.kernel32.CreateMutexW(None, False, "bomnalworks.bommemo")
+    return ctypes.windll.kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
+
+
+def main():
+    selftest = "--selftest" in sys.argv
+    if selftest:
+        os.environ.setdefault("BOMMEMO_DIR", NOTES_DIR)
+    if not selftest and not single_instance():
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showinfo("봄날 메모", "이미 켜져 있습니다. 화면 오른쪽 아래 트레이의 '봄' 아이콘을 눌러 보세요.")
+        return
+    if IS_WIN:
+        try:  # 고해상도 화면에서 글자가 흐리지 않게
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:  # noqa: BLE001
+            pass
+    App(selftest=selftest).run()
+
+
+if __name__ == "__main__":
+    main()

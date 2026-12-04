@@ -1,0 +1,48 @@
+name: windows
+
+# main 에 올리면 윈도우에서 빌드·자체 시험. v* 태그를 올리면 릴리스에 BomnalMemo.exe 를 붙인다.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: 준비
+        run: pip install pyinstaller pystray pillow
+      - name: 규칙 테스트
+        run: python -m unittest test_notes
+      - name: 아이콘
+        run: python -c "from PIL import Image; Image.open('bommemo.png').save('bommemo.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+      - name: exe 만들기
+        run: pyinstaller --noconfirm --onefile --windowed --name BomnalMemo --icon bommemo.ico --add-data "bommemo.png;." winmemo.py
+      - name: 자체 시험 (창 만들기·쓰기·접기·제목·검색·숨기기·버리기)
+        shell: pwsh
+        run: |
+          Start-Process -FilePath dist\BomnalMemo.exe -ArgumentList "--selftest" -Wait
+          $r = Get-Content "$env:APPDATA\bommemo\selftest.txt" -Raw -Encoding utf8
+          Write-Output $r
+          if ($r -notmatch "SELFTEST OK") { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BomnalMemo-windows
+          path: dist/BomnalMemo.exe
+      - name: 릴리스에 붙이기
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release view $env:GITHUB_REF_NAME 2>$null
+          if ($LASTEXITCODE -ne 0) { gh release create $env:GITHUB_REF_NAME --title "봄날 메모 $env:GITHUB_REF_NAME" --notes "윈도우: BomnalMemo.exe 를 받아 실행. 리눅스 민트: README 의 설치 방법." }
+          gh release upload $env:GITHUB_REF_NAME dist/BomnalMemo.exe --clobber

@@ -29,6 +29,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keys  # noqa: E402
 import notes  # noqa: E402
 
+VERSION = "0.3.0"
+BUG_MAIL = "contact@bomnalworks.com"
+
 APP_ID = "com.bomnalworks.memo"
 NOTES_DIR = os.path.expanduser(os.environ.get("BOMMEMO_DIR", "~/메모"))
 CONF_DIR = os.path.join(GLib.get_user_config_dir(), "bommemo")
@@ -648,6 +651,7 @@ class MemoApp(Gtk.Application):
                           ("검색", lambda i: self.open_search()),
                           (None, None),
                           ("설정…", lambda i: self.open_settings()),
+                          ("버그 알리기…", lambda i: self.report_bug()),
                           ("끝내기", lambda i: self.quit())):
             item = Gtk.SeparatorMenuItem() if label is None else Gtk.MenuItem(label=label)
             if cb:
@@ -676,6 +680,23 @@ class MemoApp(Gtk.Application):
         else:
             self.show_all()
 
+    def report_bug(self):
+        """메일 앱으로 버그 신고 메일을 연다. 제목 머리 [봄날메모]로 받는 쪽 메일함에서 자동 분류한다.
+        앱이 직접 보내지 않는다 — 사용자가 내용을 보고 보낼지 정한다."""
+        from urllib.parse import quote
+        import platform
+        subject = "[봄날메모] 버그: "
+        body = ("어떤 일이 있었나요?\n\n\n어떻게 하면 다시 생기나요?\n\n\n"
+                f"---\n봄날 메모 {VERSION} / {platform.system()} {platform.release()}\n")
+        uri = f"mailto:{BUG_MAIL}?subject={quote(subject)}&body={quote(body)}"
+        try:
+            Gio.AppInfo.launch_default_for_uri(uri, None)
+        except GLib.Error:
+            dlg = Gtk.MessageDialog(message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.OK,
+                                    text="메일 앱을 열지 못했습니다")
+            dlg.format_secondary_text(f"{BUG_MAIL} 로 제목 앞에 [봄날메모]를 붙여 보내 주세요.")
+            dlg.run(); dlg.destroy()
+
     def popup_menu(self, win, ev):
         menu = Gtk.Menu()
         for label, cb in (("제목 바꾸기 (F2)", lambda i: win.ask_title()),
@@ -685,7 +706,8 @@ class MemoApp(Gtk.Application):
                           (None, None),
                           ("메모 폴더 열기", lambda i: Gio.AppInfo.launch_default_for_uri(
                               Gio.File.new_for_path(NOTES_DIR).get_uri(), None)),
-                          ("설정…", lambda i: self.open_settings())):
+                          ("설정…", lambda i: self.open_settings()),
+                          ("버그 알리기…", lambda i: self.report_bug())):
             item = Gtk.SeparatorMenuItem() if label is None else Gtk.MenuItem(label=label)
             if cb:
                 item.connect("activate", cb)
