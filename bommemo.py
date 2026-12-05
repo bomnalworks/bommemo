@@ -15,6 +15,7 @@
 """
 import json
 import os
+import random
 import shutil
 import sys
 from datetime import datetime
@@ -29,7 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keys  # noqa: E402
 import notes  # noqa: E402
 
-VERSION = "0.3.8"
+VERSION = "0.3.9"
 BUG_MAIL = "contact@bomnalworks.com"
 
 APP_ID = "com.bomnalworks.memo"
@@ -44,6 +45,8 @@ SIZES = {"small": (36, 40, 17), "normal": (72, 80, 34), "large": (152, 160, 72)}
 SIZE_LABELS = {"small": "작게", "normal": "보통", "large": "크게"}
 SIZE_KEYS = ("small", "normal", "large")
 SNAP = 40
+# 투명도: (설정 값 = 불투명도, 메뉴 이름)
+OPACITIES = [(1.0, "투명 안 함"), (0.9, "10%"), (0.7, "30%"), (0.5, "50%")]
 SETTINGS_FILE = os.path.join(CONF_DIR, "settings.json")
 DEFAULT_W, DEFAULT_H = 260, 240
 SAVE_DELAY_MS = 700
@@ -230,6 +233,7 @@ class NoteWindow(Gtk.ApplicationWindow):
         self.show_all()
         self.set_keep_above(st.get("pinned", False))
         self.set_collapsed(st.get("collapsed", False), save=False)
+        self.apply_opacity()
 
     # ---- 파일 ----
     @property
@@ -380,6 +384,19 @@ class NoteWindow(Gtk.ApplicationWindow):
         if (gx, gy) != (x, y):
             self.move(gx, gy)
         return False
+
+    # ---- 투명도(메모마다, 없으면 전체 설정) ----
+    def opacity(self):
+        v = self.st.get("opacity", self.app.settings.get("opacity", 1.0))
+        return v if isinstance(v, (int, float)) and 0.2 <= v <= 1.0 else 1.0
+
+    def apply_opacity(self):
+        self.set_opacity(self.opacity())
+
+    def set_note_opacity(self, v):
+        self.st["opacity"] = v
+        self.apply_opacity()
+        self.app.save_state()
 
     # ---- 접힌 크기(메모마다) ----
     def size_name(self):
@@ -785,6 +802,26 @@ class MemoApp(Gtk.Application):
             sub.append(it)
         size_item.set_submenu(sub)
         menu.insert(size_item, 4)
+        color_item = Gtk.MenuItem(label="새 메모 색")
+        csub = Gtk.Menu()
+        group = None
+        cur = self.settings.get("new_color", "yellow")
+        for key, label in [("random", "무작위")] + [(n, COLOR_LABELS[n]) for n in COLOR_NAMES]:
+            r = Gtk.RadioMenuItem.new_with_label_from_widget(group, label)
+            group = r
+            r.set_active(key == cur)
+            r.connect("toggled", lambda i, k=key: i.get_active() and self.set_new_color(k))
+            csub.append(r)
+        color_item.set_submenu(csub)
+        menu.insert(color_item, 5)
+        op_item = Gtk.MenuItem(label="모든 메모 투명도")
+        osub = Gtk.Menu()
+        for v, label in OPACITIES:
+            it = Gtk.MenuItem(label=label)
+            it.connect("activate", lambda i, v=v: self.set_opacity_all(v))
+            osub.append(it)
+        op_item.set_submenu(osub)
+        menu.insert(op_item, 6)
         menu.show_all()
         try:
             gi.require_version("XApp", "1.0")
@@ -872,6 +909,17 @@ class MemoApp(Gtk.Application):
         grid.set_active(self.settings.get("grid", True))
         grid.connect("toggled", lambda i: self.set_grid(i.get_active()))
         menu.insert(grid, 4)
+        op_item = Gtk.MenuItem(label="투명도 (이 메모)")
+        osub = Gtk.Menu()
+        group = None
+        for v, label in OPACITIES:
+            r = Gtk.RadioMenuItem.new_with_label_from_widget(group, label)
+            group = r
+            r.set_active(abs(win.opacity() - v) < 0.01)
+            r.connect("toggled", lambda i, v=v: i.get_active() and win.set_note_opacity(v))
+            osub.append(r)
+        op_item.set_submenu(osub)
+        menu.insert(op_item, 6)
         size_item = Gtk.MenuItem(label="접힌 크기 (이 메모)")
         sub = Gtk.Menu()
         group = None
@@ -967,9 +1015,32 @@ class MemoApp(Gtk.Application):
         self.windows[name] = NoteWindow(self, os.path.join(NOTES_DIR, name), st)
         return self.windows[name]
 
+    def pick_new_color(self):
+        """새 메모 색: 트레이 → 새 메모 색에서 고른 것. "random"이면 다섯 색 중 아무거나."""
+        c = self.settings.get("new_color", "yellow")
+        return random.choice(COLOR_NAMES) if c == "random" else (c if c in COLOR_NAMES else "yellow")
+
+    def set_opacity_all(self, v):
+        """모든 메모 투명도(트레이). 메모마다 따로 정한 값도 이 값으로 맞춘다."""
+        self.settings["opacity"] = v
+        os.makedirs(CONF_DIR, exist_ok=True)
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(self.settings, f, ensure_ascii=False)
+        for w in self.windows.values():
+            w.st.pop("opacity", None)
+            w.apply_opacity()
+        self.save_state()
+
+    def set_new_color(self, c):
+        self.settings["new_color"] = c
+        os.makedirs(CONF_DIR, exist_ok=True)
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(self.settings, f, ensure_ascii=False)
+
     def new_note(self, near=None):
         name = notes.new_filename(set(os.listdir(NOTES_DIR)))
         open(os.path.join(NOTES_DIR, name), "w", encoding="utf-8").close()
+        self.state.setdefault(name, {})["color"] = self.pick_new_color()
         w = self.open_note(name, near)
         w.present()
         w.view.grab_focus()

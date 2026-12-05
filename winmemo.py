@@ -9,6 +9,7 @@ python winmemo.py --selftest   창을 만들고 기능을 한 번씩 돌린 뒤 
 """
 import json
 import os
+import random
 import platform
 import queue
 import shutil
@@ -23,7 +24,7 @@ from urllib.parse import quote
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import notes  # noqa: E402
 
-VERSION = "0.3.8"
+VERSION = "0.3.9"
 BUG_MAIL = "contact@bomnalworks.com"
 IS_WIN = sys.platform == "win32"
 
@@ -46,6 +47,8 @@ SIZES = {"small": (36, 40, 13), "normal": (72, 80, 26), "large": (152, 160, 54)}
 SIZE_LABELS = {"small": "작게", "normal": "보통", "large": "크게"}
 SIZE_KEYS = ("small", "normal", "large")
 SNAP = 40
+# 투명도: (설정 값 = 불투명도, 메뉴 이름)
+OPACITIES = [(1.0, "투명 안 함"), (0.9, "10%"), (0.7, "30%"), (0.5, "50%")]
 
 
 def regrid(points, new_grid):
@@ -320,6 +323,7 @@ class Note:
         self.load()
         self.apply_color()
         self.apply_pin()
+        self.apply_opacity()
         self.set_collapsed(bool(st.get("collapsed")), user=False)
         x, y = st.get("x"), st.get("y")
         if x is None:
@@ -516,6 +520,19 @@ class Note:
             self.win.geometry(f"+{gx}+{gy}")
             self.app.save_state()
 
+    # ---- 투명도(메모마다, 없으면 전체 설정) ----
+    def opacity(self):
+        v = self.st.get("opacity", self.app.settings.get("opacity", 1.0))
+        return v if isinstance(v, (int, float)) and 0.2 <= v <= 1.0 else 1.0
+
+    def apply_opacity(self):
+        self.win.attributes("-alpha", self.opacity())
+
+    def set_note_opacity(self, v):
+        self.st["opacity"] = v
+        self.apply_opacity()
+        self.app.save_state()
+
     # ---- 접힌 크기(메모마다) ----
     def size_name(self):
         name = self.st.get("size") or self.app.settings.get("size", "normal")
@@ -674,6 +691,9 @@ class App:
                  "size-small": lambda: self.set_size_all("small"),
                  "size-normal": lambda: self.set_size_all("normal"),
                  "size-large": lambda: self.set_size_all("large"),
+                 **{"opacity-%s" % v: (lambda v: lambda: self.set_opacity_all(v))(v) for v, _ in OPACITIES},
+                 **{"newcolor-" + k: (lambda k: lambda: self.set_new_color(k))(k)
+                    for k in ("random", "yellow", "pink", "blue", "green", "ivory")},
                  "uninstall": self.uninstall}.get(action, lambda: None)()
         except queue.Empty:
             pass
@@ -728,9 +748,9 @@ class App:
         name = notes.new_filename(set(os.listdir(NOTES_DIR)))
         write_atomic(os.path.join(NOTES_DIR, name), "")
         st = self.state.setdefault(name, {})
+        st["color"] = self.pick_new_color()
         if near is not None:
             st["x"], st["y"] = near.st.get("x", 80) + 30, near.st.get("y", 80) + 30
-            st["color"] = near.st.get("color")
         else:
             x = self.root.winfo_pointerx() - 40
             y = self.root.winfo_pointery() - 10
@@ -943,6 +963,11 @@ class App:
             sub.add_radiobutton(label=SIZE_LABELS[key], value=key, variable=size,
                                 command=lambda: note.set_size(size.get()))
         m.add_cascade(label="접힌 크기 (이 메모)", menu=sub)
+        osub = tk.Menu(m, tearoff=0)
+        op = tk.DoubleVar(value=note.opacity())
+        for v, label in OPACITIES:
+            osub.add_radiobutton(label=label, value=v, variable=op, command=lambda: note.set_note_opacity(op.get()))
+        m.add_cascade(label="투명도 (이 메모)", menu=osub)
         m.add_separator()
         m.add_command(label="설정…", command=self.open_settings)
         m.add_command(label="버그 알리기…", command=self.report_bug)
@@ -973,6 +998,14 @@ class App:
                 pystray.MenuItem("작게", lambda: P("size-small")),
                 pystray.MenuItem("보통", lambda: P("size-normal")),
                 pystray.MenuItem("크게", lambda: P("size-large")))),
+            pystray.MenuItem("모든 메모 투명도", pystray.Menu(*[
+                pystray.MenuItem(label, (lambda v: lambda: P("opacity-%s" % v))(v)) for v, label in OPACITIES])),
+            pystray.MenuItem("새 메모 색", pystray.Menu(*[
+                pystray.MenuItem(label, (lambda k: lambda: P("newcolor-" + k))(key),
+                                 checked=(lambda k: lambda item: self.settings.get("new_color", "yellow") == k)(key),
+                                 radio=True)
+                for key, label in [("random", "무작위"), ("yellow", "노랑"), ("pink", "분홍"),
+                                   ("blue", "하늘"), ("green", "연두"), ("ivory", "아이보리")]])),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("설정…", lambda: P("settings")),
             pystray.MenuItem("버그 알리기…", lambda: P("bug")),
@@ -988,6 +1021,25 @@ class App:
         body = ("어떤 일이 있었나요?\n\n\n어떻게 하면 다시 생기나요?\n\n\n"
                 f"---\n봄날 메모 {VERSION} / {platform.system()} {platform.release()}\n")
         webbrowser.open(f"mailto:{BUG_MAIL}?subject={quote(subject)}&body={quote(body)}")
+
+    def pick_new_color(self):
+        """새 메모 색: 트레이 → 새 메모 색에서 고른 것. "random"이면 다섯 색 중 아무거나."""
+        c = self.settings.get("new_color", "yellow")
+        names = [x[0] for x in COLORS]
+        return random.choice(names) if c == "random" else (c if c in names else "yellow")
+
+    def set_opacity_all(self, v):
+        """모든 메모 투명도(트레이). 메모마다 따로 정한 값도 이 값으로 맞춘다."""
+        self.settings["opacity"] = v
+        save_json(SETTINGS_FILE, self.settings)
+        for n in self.notes.values():
+            n.st.pop("opacity", None)
+            n.apply_opacity()
+        self.save_state()
+
+    def set_new_color(self, c):
+        self.settings["new_color"] = c
+        save_json(SETTINGS_FILE, self.settings)
 
     def set_size_all(self, name):
         """모든 메모의 접힌 크기를 한꺼번에(트레이 메뉴). 접힌 메모들이 만든 모양은 유지하고 칸 간격만 바꾼다.
@@ -1067,6 +1119,19 @@ class App:
             assert n.side() == 152 and self.settings.get("size") == "large"
             self.set_size_all("normal")
             self.root.update()
+            step[0] = "투명도"
+            n.set_note_opacity(0.5)
+            self.root.update()
+            assert abs(float(n.win.attributes("-alpha")) - 0.5) < 0.02, n.win.attributes("-alpha")
+            self.set_opacity_all(1.0)
+            self.root.update()
+            assert "opacity" not in n.st and n.opacity() == 1.0
+            step[0] = "새 메모 색"
+            self.set_new_color("pink")
+            assert self.pick_new_color() == "pink"
+            self.set_new_color("random")
+            assert self.pick_new_color() in [c[0] for c in COLORS]
+            self.set_new_color("yellow")
             n.set_collapsed(False)
             step[0] = "제목"
             self.rename(n, "시험/이름?")
