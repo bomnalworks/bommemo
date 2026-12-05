@@ -21,7 +21,7 @@ jobs:
       - name: 준비
         run: pip install pyinstaller pystray pillow
       - name: 규칙 테스트
-        run: python -m unittest test_notes
+        run: python -m unittest test_notes test_lock
       - name: 파이썬으로 먼저 자체 시험 (오류가 로그에 바로 보이게)
         shell: pwsh
         timeout-minutes: 3

@@ -8,7 +8,7 @@
 조작
 - 위쪽 띠를 끌면 이동, 더블클릭하면 정사각형으로 축소(다시 더블클릭하면 펼침)
 - 축소된 정사각형: 끌어서 이동, 마우스를 올리면 내용 일부, 가운데 큰 글자 = 제목 첫 글자
-- 위쪽 띠의 아이콘: 핀 = 항상 다른 창 위 / 팔레트 = 색 바꾸기 / ＋ = 새 메모 / 휴지통 = 메모 버리기(휴지통 폴더로 옮김)
+- 위쪽 띠의 아이콘: 핀 = 항상 다른 창 위 / 자물쇠 = 마스터 암호로 내용 잠그기·열기 / 팔레트 = 색 바꾸기 / ＋ = 새 메모 / 휴지통 = 메모 버리기(휴지통 폴더로 옮김)
 - 오른쪽 아래 ◢ 를 끌면 크기 조절
 - 화면 오른쪽 아래 알림 영역의 '봄' 아이콘: 누르면 모두 보이기/숨기기, 우클릭하면 메뉴
 - 띠나 정사각형을 우클릭하면 메뉴(새 메모·검색·모두 숨기기·폴더 열기·설정)
@@ -28,9 +28,10 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keys  # noqa: E402
+import lock  # noqa: E402
 import notes  # noqa: E402
 
-VERSION = "0.3.9"
+VERSION = "0.4.0"
 BUG_MAIL = "contact@bomnalworks.com"
 
 APP_ID = "com.bomnalworks.memo"
@@ -45,6 +46,7 @@ SIZES = {"small": (36, 40, 17), "normal": (72, 80, 34), "large": (152, 160, 72)}
 SIZE_LABELS = {"small": "작게", "normal": "보통", "large": "크게"}
 SIZE_KEYS = ("small", "normal", "large")
 SNAP = 40
+LOCK_PX = {"small": 9, "normal": 14, "large": 26}  # 접힌 메모 오른쪽 위 자물쇠
 # 투명도: (설정 값 = 불투명도, 메뉴 이름)
 OPACITIES = [(1.0, "투명 안 함"), (0.9, "10%"), (0.7, "30%"), (0.5, "50%")]
 SETTINGS_FILE = os.path.join(CONF_DIR, "settings.json")
@@ -68,6 +70,7 @@ WELCOME = """봄날 메모 사용법
 접힌 상태에서 마우스를 올리면 내용 일부가 보입니다.
 핀 아이콘을 누르면 항상 다른 창 위에 떠 있습니다.
 팔레트 = 색 바꾸기 / ＋ = 새 메모 / 휴지통 = 버리기
+자물쇠 = 마스터 암호로 내용 잠그기(열 때 암호를 묻습니다)
 메모는 ~/메모 폴더에 글 파일로 저장됩니다.
 """
 
@@ -106,6 +109,8 @@ def build_css():
     .note .big { font-weight: bold; color: #514238; }
     .note .big.small { font-size: 17px; } .note .big.normal { font-size: 34px; } .note .big.large { font-size: 72px; }
     .note .grip { color: rgba(0,0,0,0.35); }
+    .note .lockpage { color: #6B5F55; }
+    .note .lockbadge { color: #514238; }
     .note.flash, .note.flash textview, .note.flash textview text, .note.flash .square,
     .note.flash .bar { background-color: #FF9F43; }
     .search entry { font-size: 16px; padding: 6px; }
@@ -135,8 +140,11 @@ class NoteWindow(Gtk.ApplicationWindow):
         self.st = st  # 이 메모의 상태 dict (app.state 안의 객체 그대로)
         self._save_id = 0
         self._drag = None
-        self._last_disk = ""
+        self._last_disk = ""   # 디스크에 있는 그대로(잠긴 메모면 암호문)
+        self._last_plain = ""  # 그 평문(잠긴 메모를 아직 안 열었으면 "")
         self._loading = False
+        self.locked = False    # 파일이 암호화돼 있음
+        self.key = None        # 잠긴 메모를 암호로 연 동안만 들고 있는 키(접거나 숨기면 버림)
 
         self.set_decorated(False)
         self.set_skip_taskbar_hint(True)
@@ -178,6 +186,9 @@ class NoteWindow(Gtk.ApplicationWindow):
         self.pin_btn.set_active(st.get("pinned", False))
         self.pin_btn.connect("toggled", self._on_pin)
         bar.pack_start(self.pin_btn, False, False, 0)
+        self.lock_btn = Gtk.Button()
+        self.lock_btn.connect("clicked", self._on_lock)
+        bar.pack_start(self.lock_btn, False, False, 0)
         for name, tip, cb in (("applications-graphics-symbolic", "누르면 다음 색 · 우클릭하면 색 고르기", self._on_color),
                               ("list-add-symbolic", "새 메모", lambda b: app.new_note(self)),
                               ("user-trash-symbolic", "메모 버리기 (휴지통 폴더로)", self._on_delete)):
@@ -203,7 +214,18 @@ class NoteWindow(Gtk.ApplicationWindow):
         self.connect("key-press-event", self._on_key)
         self.connect("focus-out-event", lambda *a: GLib.idle_add(self.maybe_autotitle) and False)
         sw.add(self.view)
-        box.pack_start(sw, True, True, 0)
+        self.body = Gtk.Stack()
+        self.body.add_named(sw, "text")
+        lp = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, valign=Gtk.Align.CENTER)
+        lp.get_style_context().add_class("lockpage")
+        img = Gtk.Image.new_from_icon_name("changes-prevent-symbolic", Gtk.IconSize.DIALOG)
+        lp.pack_start(img, False, False, 0)
+        lp.pack_start(Gtk.Label(label="잠긴 메모"), False, False, 0)
+        ob = Gtk.Button(label="암호 넣고 열기", halign=Gtk.Align.CENTER)
+        ob.connect("clicked", lambda b: self.ask_open())
+        lp.pack_start(ob, False, False, 0)
+        self.body.add_named(lp, "locked")
+        box.pack_start(self.body, True, True, 0)
 
         grip_row = Gtk.Box()
         grip_ev = Gtk.EventBox()
@@ -223,7 +245,17 @@ class NoteWindow(Gtk.ApplicationWindow):
         self.big = Gtk.Label()
         self.big.get_style_context().add_class("big")
         self.big.get_style_context().add_class(self.size_name())
-        sq_ev.add(self.big)
+        ov = Gtk.Overlay()
+        ov.add(self.big)
+        self.lock_badge = Gtk.Image.new_from_icon_name("changes-prevent-symbolic", Gtk.IconSize.MENU)
+        self.lock_badge.get_style_context().add_class("lockbadge")
+        self.lock_badge.set_halign(Gtk.Align.END)
+        self.lock_badge.set_valign(Gtk.Align.START)
+        self.lock_badge.set_margin_top(2)
+        self.lock_badge.set_margin_end(2)
+        self.lock_badge.set_no_show_all(True)
+        ov.add_overlay(self.lock_badge)
+        sq_ev.add(ov)
         sq_ev.set_size_request(self.side(), self.side())
         self._wire_drag(sq_ev)
         self.square = sq_ev
@@ -233,6 +265,8 @@ class NoteWindow(Gtk.ApplicationWindow):
         self.show_all()
         self.set_keep_above(st.get("pinned", False))
         self.set_collapsed(st.get("collapsed", False), save=False)
+        self.lock_badge.set_pixel_size(LOCK_PX[self.size_name()])
+        self._refresh_lock_ui()
         self.apply_opacity()
 
     # ---- 파일 ----
@@ -244,7 +278,7 @@ class NoteWindow(Gtk.ApplicationWindow):
         return self.buf.get_text(self.buf.get_start_iter(), self.buf.get_end_iter(), True)
 
     def reload(self, force=False):
-        """디스크 내용이 바뀌었으면(폰에서 고쳤으면) 화면에 반영."""
+        """디스크 내용이 바뀌었으면(폰에서 고쳤으면) 화면에 반영. 잠긴 메모는 열어 둔 동안만 평문을 보인다."""
         try:
             with open(self.path, encoding="utf-8") as f:
                 disk = f.read()
@@ -252,7 +286,16 @@ class NoteWindow(Gtk.ApplicationWindow):
             return
         if not force and disk == self._last_disk:
             return
-        if self._save_id and disk != self.text():
+        plain = disk
+        self.locked = lock.is_locked(disk)
+        if self.locked:
+            plain = None
+            if self.key:
+                try:
+                    plain = lock.decrypt(disk, self.key)
+                except lock.WrongPassword:  # 다른 기기에서 다른 암호로 다시 잠금 → 닫는다
+                    self.key = None
+        if self._save_id and plain is not None and plain != self.text():
             # 이 PC에서 고치는 중에 폰에서도 바뀜 → 폰 쪽 내용을 사본으로 남기고 내 것을 저장
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             stem, ext = os.path.splitext(self.path)
@@ -261,27 +304,36 @@ class NoteWindow(Gtk.ApplicationWindow):
                 f.write(disk)
             return
         self._last_disk = disk
-        if disk != self.text():
+        self._last_plain = plain if plain is not None else ""
+        shown = plain if plain is not None else ""  # 안 연 잠긴 메모: 화면에 아무 내용도 두지 않는다
+        if shown != self.text():
             self._loading = True
             off = self.buf.get_property("cursor-position")
-            self.buf.set_text(disk)
-            self.buf.place_cursor(self.buf.get_iter_at_offset(min(off, len(disk))))
+            self.buf.set_text(shown)
+            self.buf.place_cursor(self.buf.get_iter_at_offset(min(off, len(shown))))
             self._loading = False
         self._refresh_labels()
+        self._refresh_lock_ui()
+
+    def _write(self, data):
+        os.makedirs(CONF_DIR, exist_ok=True)
+        tmp = os.path.join(CONF_DIR, ".saving.tmp")  # 같은 디스크에서 바꿔치기 → 반쯤 쓴 파일이 동기화되지 않게
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(data)
+        os.replace(tmp, self.path)
+        self._last_disk = data
 
     def save_now(self):
         if self._save_id:
             GLib.source_remove(self._save_id)
             self._save_id = 0
+        if self.locked and not self.key:
+            return False  # 안 연 잠긴 메모는 절대 덮어쓰지 않는다
         text = self.text()
-        if text == self._last_disk:
+        if text == self._last_plain:
             return False
-        os.makedirs(CONF_DIR, exist_ok=True)
-        tmp = os.path.join(CONF_DIR, ".saving.tmp")  # 같은 디스크에서 바꿔치기 → 반쯤 쓴 파일이 동기화되지 않게
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, self.path)
-        self._last_disk = text
+        self._write(lock.encrypt(text, self.key) if self.locked else text)
+        self._last_plain = text
         return False
 
     def _on_changed(self, buf):
@@ -298,7 +350,10 @@ class NoteWindow(Gtk.ApplicationWindow):
         self.title_label.set_text(title)
         self.title_label.set_tooltip_text("F2: 제목 바꾸기")
         self.big.set_text(notes.initial_of(title))
-        self.square.set_tooltip_text(notes.note_tooltip(text, self.name))
+        if self.locked:
+            self.square.set_tooltip_text(f"{title}\n(잠긴 메모 — 펼치면 암호를 묻습니다)")
+        else:
+            self.square.set_tooltip_text(notes.note_tooltip(text, self.name))
 
     def set_conflicts(self, names):
         if names:
@@ -351,12 +406,15 @@ class NoteWindow(Gtk.ApplicationWindow):
             self.save_now()
             if save:  # 사용자가 접을 때만(창을 처음 만들 때는 아님)
                 self.maybe_autotitle()
+            self.close_lock()
             self.stack.set_visible_child_name("square")
             self.resize(self.side(), self.side())
         else:
             self.stack.set_visible_child_name("open")
             self.resize(self.st.get("w", DEFAULT_W), self.st.get("h", DEFAULT_H))
             self.view.grab_focus()
+            if save and self.locked and not self.key:
+                GLib.idle_add(lambda: self.ask_open() and False)
         if save:
             self.app.save_state()
 
@@ -416,6 +474,7 @@ class NoteWindow(Gtk.ApplicationWindow):
         self.st["size"] = name
         ctx.add_class(name)
         self.square.set_size_request(self.side(), self.side())
+        self.lock_badge.set_pixel_size(LOCK_PX[name])
         if self.st.get("collapsed"):
             self.resize(self.side(), self.side())
             if move_to:
@@ -462,7 +521,7 @@ class NoteWindow(Gtk.ApplicationWindow):
 
     def maybe_autotitle(self):
         """제목을 아직 안 정한 새 메모: 첫 줄을 제목(파일 이름)으로. 쓰는 도중엔 안 바꾸고 손을 뗄 때 한 번."""
-        if not notes.is_auto_name(self.name):
+        if not notes.is_auto_name(self.name) or self.locked:
             return
         first = notes.title_of(self.text(), self.name)
         if first != "새 메모" and notes.safe_stem(first):
@@ -481,7 +540,95 @@ class NoteWindow(Gtk.ApplicationWindow):
         if self.get_visible():
             self.st["x"], self.st["y"] = self.get_position()
         self.save_now()
+        self.close_lock()
         self.hide()
+
+    # ---- 잠금(마스터 암호) ----
+    def _refresh_lock_ui(self):
+        opened = self.locked and self.key is not None
+        name, tip = (("changes-allow-symbolic", "다시 잠그기 (내용 가리기)") if opened else
+                     ("changes-prevent-symbolic", "암호 넣고 열기") if self.locked else
+                     ("changes-allow-symbolic", "잠그기 — 마스터 암호로 내용을 암호화"))
+        self.lock_btn.set_image(Gtk.Image.new_from_icon_name(name, Gtk.IconSize.MENU))
+        self.lock_btn.set_tooltip_text(tip)
+        self.lock_btn.set_opacity(1.0 if self.locked else 0.55)
+        self.body.set_visible_child_name("locked" if self.locked and not opened else "text")
+        self.lock_badge.set_visible(self.locked)
+
+    def _on_lock(self, btn):
+        if not self.locked:
+            self.lock_note()
+        elif self.key is None:
+            self.ask_open()
+        else:
+            self.close_lock()
+
+    def lock_note(self):
+        key = self.app.get_key(self)
+        if key is None:
+            return
+        self.maybe_autotitle()  # 첫 줄 제목은 잠그기 전에 파일 이름으로(잠근 뒤엔 내용이라 안 꺼낸다)
+        self.save_now()
+        self.locked, self.key = True, key
+        self._write(lock.encrypt(self.text(), key))
+        self._last_plain = self.text()
+        self.close_lock()
+
+    def ask_open(self):
+        if not (self.locked and self.key is None):
+            return
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                disk = f.read()
+        except FileNotFoundError:
+            return
+        msg = "마스터 암호를 넣으세요."
+        while True:
+            got = self.app.ask_password(self, "잠긴 메모 열기", msg, ["암호"])
+            if got is None:
+                return
+            try:
+                plain, key = lock.open_with(disk, got[0], self.app.settings.get("master"), self.app.key_cache)
+                break
+            except lock.WrongPassword as e:
+                msg = f"{e}. 다시 넣어 주세요."
+            except ValueError:
+                msg = "잠긴 메모 형식이 깨져서 열 수 없습니다."
+        self.key = key
+        if self.st.get("collapsed"):
+            self.set_collapsed(False)
+        self.reload(force=True)
+        self.view.grab_focus()
+
+    def close_lock(self):
+        """잠긴 메모를 닫는다: 저장하고 키와 화면의 평문을 버린다."""
+        if not self.locked or self.key is None:
+            self._refresh_lock_ui()
+            return
+        self.save_now()
+        self.key = None
+        self._loading = True
+        self.buf.set_text("")
+        self._loading = False
+        self._last_plain = ""
+        self._refresh_labels()
+        self._refresh_lock_ui()
+
+    def unlock_note(self):
+        """잠금 풀기: 암호를 확인하고 평문으로 다시 저장."""
+        if not self.locked:
+            return
+        if self.key is None:
+            self.ask_open()
+            if self.key is None:
+                return
+        self.save_now()
+        text = self.text()
+        self.locked, self.key = False, None
+        self._write(text)
+        self._last_plain = text
+        self._refresh_labels()
+        self._refresh_lock_ui()
 
     def flash(self, times=6):
         """주황색으로 몇 번 깜빡여 눈에 띄게."""
@@ -585,7 +732,7 @@ class SearchWindow(Gtk.Window):
 
     def _changed(self, e):
         q = e.get_text()
-        self.found = [w for w in self.app.windows.values() if notes.matches(w.text(), q)]
+        self.found = [w for w in self.app.windows.values() if not w.locked and notes.matches(w.text(), q)]
         if not q.strip():
             self.info.set_text("")
             return
@@ -673,9 +820,28 @@ class SettingsWindow(Gtk.Window):
         note.set_markup("<small>이 폴더를 Syncthing으로 폰과 맞추면 폰(Markor 등)에서도 같은 메모를 봅니다.\n"
                         "버린 메모: " + GLib.markup_escape_text(TRASH_DIR) + "</small>")
         box.pack_start(note, False, False, 0)
+
+        box.pack_start(Gtk.Separator(), False, False, 4)
+        ml = Gtk.Label(xalign=0)
+        ml.set_markup("<b>마스터 암호</b>  <small>잠긴 메모(자물쇠)를 여는 암호 하나</small>")
+        box.pack_start(ml, False, False, 0)
+        mrow = Gtk.Box(spacing=8)
+        self.master_info = Gtk.Label(xalign=0)
+        self.master_btn = Gtk.Button()
+        self.master_btn.connect("clicked", lambda b: (self.app.set_master(self), self.refresh()))
+        mrow.pack_start(self.master_info, True, True, 0)
+        mrow.pack_start(self.master_btn, False, False, 0)
+        box.pack_start(mrow, False, False, 0)
+        mnote = Gtk.Label(xalign=0)
+        mnote.set_markup("<small>암호는 저장하지 않고 확인용 해시값만 둡니다. 잊으면 잠긴 메모를 열 수 없습니다.\n"
+                         "잠긴 메모는 폰(Markor)에서는 알아볼 수 없는 글자로 보입니다.</small>")
+        box.pack_start(mnote, False, False, 0)
         self.refresh()
 
     def refresh(self):
+        has = bool(self.app.settings.get("master"))
+        self.master_info.set_text("설정됨" if has else "아직 없음")
+        self.master_btn.set_label("바꾸기…" if has else "설정하기…")
         for arg, b in self.buttons.items():
             accel = keys.get(arg)
             if accel:
@@ -738,6 +904,7 @@ class MemoApp(Gtk.Application):
         self._scan_id = 0
         self.monitor = None
         self.search = None
+        self.key_cache = {}  # 소금 → 키. 이번 실행 동안만(잠그기를 누를 때마다 암호를 묻지 않게). 열 때는 늘 묻는다.
 
     def do_command_line(self, cl):
         """두 번째 실행부터는 이미 떠 있는 앱에 명령만 전달된다(단축키가 이걸 부른다).
@@ -899,6 +1066,8 @@ class MemoApp(Gtk.Application):
                               Gio.File.new_for_path(NOTES_DIR).get_uri(), None)),
                           ("설정…", lambda i: self.open_settings()),
                           ("버그 알리기…", lambda i: self.report_bug()),
+                          ("잠금 풀기 (암호화 해제)…" if win.locked else "잠그기 (마스터 암호)",
+                           lambda i: win.unlock_note() if win.locked else win.lock_note()),
                           (None, None),
                           ("메모 버리기…", lambda i: win._on_delete(None))):
             item = Gtk.SeparatorMenuItem() if label is None else Gtk.MenuItem(label=label)
@@ -1014,6 +1183,120 @@ class MemoApp(Gtk.Application):
                 st["x"], st["y"] = 80 + 30 * k, 80 + 30 * k
         self.windows[name] = NoteWindow(self, os.path.join(NOTES_DIR, name), st)
         return self.windows[name]
+
+    # ---- 마스터 암호 ----
+    def write_settings(self):
+        os.makedirs(CONF_DIR, exist_ok=True)
+        tmp = SETTINGS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.settings, f, ensure_ascii=False)
+        os.replace(tmp, SETTINGS_FILE)
+
+    def ask_password(self, parent, title, message, fields):
+        """암호 입력 창. 칸마다 입력한 글자(가려서 보임) 목록, 취소하면 None."""
+        dlg = Gtk.Dialog(title=title, transient_for=parent, modal=True)
+        dlg.set_keep_above(True)
+        dlg.add_buttons("취소", Gtk.ResponseType.CANCEL, "확인", Gtk.ResponseType.OK)
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        area = dlg.get_content_area()
+        area.set_spacing(6)
+        area.set_border_width(12)
+        msg = Gtk.Label(label=message, xalign=0)
+        msg.set_line_wrap(True)
+        msg.set_max_width_chars(40)
+        area.pack_start(msg, False, False, 0)
+        entries = []
+        for label in fields:
+            area.pack_start(Gtk.Label(label=label, xalign=0), False, False, 0)
+            e = Gtk.Entry(visibility=False, activates_default=True, width_chars=28)
+            e.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+            area.pack_start(e, False, False, 0)
+            entries.append(e)
+        dlg.show_all()
+        entries[0].grab_focus()
+        ok = dlg.run() == Gtk.ResponseType.OK
+        got = [e.get_text() for e in entries]
+        dlg.destroy()
+        return got if ok else None
+
+    def tell(self, parent, text, detail=""):
+        dlg = Gtk.MessageDialog(transient_for=parent, modal=True, message_type=Gtk.MessageType.INFO,
+                                buttons=Gtk.ButtonsType.OK, text=text)
+        if detail:
+            dlg.format_secondary_text(detail)
+        dlg.set_keep_above(True)
+        dlg.run()
+        dlg.destroy()
+
+    def set_master(self, parent=None):
+        """마스터 암호 설정·바꾸기(두 번 입력). 바꾸면 이 PC의 잠긴 메모를 새 암호로 다시 잠근다."""
+        import base64
+        old = self.settings.get("master")
+        fields = (["지금 암호"] if old else []) + ["새 암호", "새 암호 한 번 더"]
+        msg = (("마스터 암호를 바꿉니다." if old else
+                "마스터 암호를 정하세요. 잠긴 메모는 모두 이 암호 하나로 엽니다.")
+               + f"\n{lock.MIN_LEN}글자 이상. 잊으면 잠긴 메모를 열 수 없습니다(되찾을 방법이 없습니다).")
+        while True:
+            got = self.ask_password(parent, "마스터 암호", msg, fields)
+            if got is None:
+                return False
+            cur, new, again = (got if old else [None] + got)
+            if old and lock.check_master(old, cur) is None:
+                msg = "지금 암호가 맞지 않습니다. 다시 넣어 주세요."
+            elif len(new) < lock.MIN_LEN:
+                msg = f"새 암호는 {lock.MIN_LEN}글자 이상으로 해 주세요."
+            elif new != again:
+                msg = "두 번 넣은 새 암호가 다릅니다. 다시 넣어 주세요."
+            else:
+                break
+        rec, key = lock.new_master(new)
+        moved, failed = 0, []
+        if old:
+            for w in self.windows.values():
+                if not w.locked:
+                    continue
+                w.save_now()
+                try:
+                    with open(w.path, encoding="utf-8") as f:
+                        plain, _ = lock.open_with(f.read(), cur, old)
+                except (lock.WrongPassword, ValueError, OSError):
+                    failed.append(w.name)
+                    continue
+                w._write(lock.encrypt(plain, key))
+                if w.key is not None:
+                    w.key = key
+                moved += 1
+        self.settings["master"] = rec
+        self.write_settings()
+        self.key_cache = {key.salt: key}
+        if old:
+            self.tell(parent, "마스터 암호를 바꿨습니다.",
+                      f"잠긴 메모 {moved}개를 새 암호로 다시 잠갔습니다."
+                      + (f"\n예전 암호로 열리지 않아 그대로 둔 메모: {', '.join(failed)}" if failed else ""))
+        return True
+
+    def get_key(self, parent):
+        """잠글 때 쓸 키. 마스터 암호가 없으면 먼저 정하게 하고, 이번 실행에서 처음이면 암호를 한 번 묻는다."""
+        import base64
+        rec = self.settings.get("master")
+        if not rec:
+            self.tell(parent, "마스터 암호를 먼저 설정하세요.", "잠긴 메모는 모두 마스터 암호 하나로 엽니다.")
+            if not self.set_master(parent):
+                return None
+            rec = self.settings["master"]
+        salt = base64.b64decode(rec["salt"])
+        if salt in self.key_cache:
+            return self.key_cache[salt]
+        msg = "메모를 잠그려면 마스터 암호를 넣으세요."
+        while True:
+            got = self.ask_password(parent, "메모 잠그기", msg, ["암호"])
+            if got is None:
+                return None
+            key = lock.check_master(rec, got[0])
+            if key:
+                self.key_cache[salt] = key
+                return key
+            msg = "암호가 맞지 않습니다. 다시 넣어 주세요."
 
     def pick_new_color(self):
         """새 메모 색: 트레이 → 새 메모 색에서 고른 것. "random"이면 다섯 색 중 아무거나."""

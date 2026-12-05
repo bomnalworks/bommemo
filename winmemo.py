@@ -22,9 +22,10 @@ from tkinter import messagebox, simpledialog
 from urllib.parse import quote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lock  # noqa: E402
 import notes  # noqa: E402
 
-VERSION = "0.3.9"
+VERSION = "0.4.0"
 BUG_MAIL = "contact@bomnalworks.com"
 IS_WIN = sys.platform == "win32"
 
@@ -47,6 +48,7 @@ SIZES = {"small": (36, 40, 13), "normal": (72, 80, 26), "large": (152, 160, 54)}
 SIZE_LABELS = {"small": "작게", "normal": "보통", "large": "크게"}
 SIZE_KEYS = ("small", "normal", "large")
 SNAP = 40
+LOCK_PT = {"small": 6, "normal": 9, "large": 16}  # 접힌 메모 오른쪽 위 자물쇠 크기
 # 투명도: (설정 값 = 불투명도, 메뉴 이름)
 OPACITIES = [(1.0, "투명 안 함"), (0.9, "10%"), (0.7, "30%"), (0.5, "50%")]
 
@@ -87,6 +89,7 @@ WELCOME = """봄날 메모 사용법
 접힌 상태에서 마우스를 올리면 내용 일부가 보입니다.
 핀 아이콘을 누르면 항상 다른 창 위에 떠 있습니다.
 팔레트 = 색 바꾸기 / ＋ = 새 메모 / 휴지통 = 버리기 / F2 제목 바꾸기
+자물쇠 = 마스터 암호로 내용 잠그기(열 때 암호를 묻습니다)
 단축키: Alt+A 새 메모, Alt+Q 모두 보이기/숨기기(누를 때마다 번갈아), Ctrl+Alt+F 검색
 메모는 내 문서가 아니라 사용자 폴더의 '메모' 폴더에 글 파일로 저장됩니다.
 """
@@ -261,6 +264,9 @@ class Note:
         self.conflicts = []
         self.drag = None
         self.press_xy = None
+        self.last_plain = ""   # last_disk 의 평문(잠긴 메모를 안 열었으면 "")
+        self.locked = False    # 파일이 암호화돼 있음
+        self.key = None        # 잠긴 메모를 암호로 연 동안만(접거나 숨기면 버림)
 
         self.win = tk.Toplevel(app.root)
         self.win.withdraw()
@@ -278,18 +284,20 @@ class Note:
         self.title.pack(side="left", fill="x", expand=True, padx=(4, 0))
         self.warn = tk.Label(self.bar, text="⚠", fg="#B03A2E", font=(FONT, 9, "bold"))
         self.btns = []
-        # 윈도우 10·11 기본 아이콘 글꼴(Segoe MDL2 Assets): 휴지통 E74D, 더하기 E710, 색 E790, 핀 E718
+        # 윈도우 10·11 기본 아이콘 글꼴(Segoe MDL2 Assets): 휴지통 E74D, 더하기 E710, 색 E790, 자물쇠 E72E, 핀 E718
         for (icon, text), cmd, tip in ((("\uE74D", "✕"), self.ask_delete, "버리기 (휴지통 폴더로)"),
                                        (("\uE710", "＋"), lambda: self.app.new_note(self), "새 메모"),
                                        (("\uE790", "색"), self.next_color, "누르면 다음 색 · 우클릭하면 색 고르기"),
+                                       (("\uE72E", "잠금"), self.on_lock, self.lock_tip),
                                        (("\uE718", "핀"), self.toggle_pin, "항상 위 (다시 누르면 해제)")):
             b = tk.Label(self.bar, text=icon if IS_WIN else text, fg=BROWN, cursor="hand2", padx=4,
                          font=(ICON_FONT, 9) if IS_WIN else (FONT, 9))
             b.pack(side="right")
             b.bind("<Button-1>", lambda e, c=cmd: c())
-            Tip(b, lambda t=tip: t)
+            Tip(b, tip if callable(tip) else (lambda t=tip: t))
             self.btns.append(b)
         self.pin_btn = self.btns[-1]
+        self.lock_btn = self.btns[3]
         self.btns[2].bind("<Button-3>", lambda e: (self.color_menu(), "break")[1])  # 팔레트 우클릭 = 색 목록
 
         # 본문
@@ -298,12 +306,23 @@ class Note:
         self.text = tk.Text(self.body, wrap="word", bd=0, highlightthickness=0, padx=6, pady=4,
                             font=(FONT, 10), fg=INK, insertbackground=INK, undo=True)
         self.text.pack(fill="both", expand=True)
+        self.lockpage = tk.Frame(self.body)
+        self.lock_icon = tk.Label(self.lockpage, text="\uE72E" if IS_WIN else "🔒", fg=BROWN,
+                                  font=(ICON_FONT, 22) if IS_WIN else (FONT, 22))
+        self.lock_icon.pack(pady=(18, 4))
+        self.lock_label = tk.Label(self.lockpage, text="잠긴 메모", fg="#6B5F55", font=(FONT, 10))
+        self.lock_label.pack()
+        tk.Button(self.lockpage, text="암호 넣고 열기", font=(FONT, 9), command=self.ask_open).pack(pady=6)
         self.grip = tk.Label(self.body, text="◢", fg="#999", cursor="size_nw_se" if not IS_WIN else "size_nw_se")
         self.grip.place(relx=1.0, rely=1.0, anchor="se")
 
         # 접힌 모양
         self.square = tk.Label(self.frame, font=(FONT, SIZES[self.size_name()][2], "bold"), fg=BROWN)
-        self.square_tip = Tip(self.square, lambda: notes.note_tooltip(self.get_text(), self.name))
+        self.square_tip = Tip(self.square, lambda: (
+            notes.display_title("", self.name) + "\n(잠긴 메모 — 펼치면 암호를 묻습니다)" if self.locked
+            else notes.note_tooltip(self.get_text(), self.name)))
+        self.badge = tk.Label(self.square, text="\uE72E" if IS_WIN else "🔒", fg=BROWN,
+                              font=(ICON_FONT if IS_WIN else FONT, LOCK_PT[self.size_name()]))
 
         for w in (self.bar, self.title, self.square):
             w.bind("<ButtonPress-1>", self._press)
@@ -342,23 +361,40 @@ class Note:
     def get_text(self):
         return self.text.get("1.0", "end-1c")
 
-    def load(self):
-        t = read_text(self.path)
+    def _plain_of(self, t):
+        """디스크 내용 → 화면에 보일 평문. 안 연 잠긴 메모면 None."""
+        self.locked = lock.is_locked(t)
+        if not self.locked:
+            return t
+        if self.key:
+            try:
+                return lock.decrypt(t, self.key)
+            except lock.WrongPassword:  # 다른 기기에서 다른 암호로 다시 잠금 → 닫는다
+                self.key = None
+        return None
+
+    def load(self, t=None):
+        t = read_text(self.path) if t is None else t
         if t is None:
             return
+        plain = self._plain_of(t)
         self.last_disk = t
+        self.last_plain = plain or ""
         self.text.delete("1.0", "end")
-        self.text.insert("1.0", t)
+        self.text.insert("1.0", plain or "")  # 안 연 잠긴 메모: 화면에 아무 내용도 두지 않는다
         self.text.edit_reset()
         self.text.edit_modified(False)
         self.dirty = False
         self.refresh()
+        self.refresh_lock()
 
     def reload_from_disk(self):
         t = read_text(self.path)
         if t is None or t == self.last_disk:
             return
-        if self.dirty and t != self.get_text():
+        was_key = self.key
+        plain = self._plain_of(t)
+        if self.dirty and plain is not None and plain != self.get_text():
             # 여기서 고치는 중에 다른 기기에서도 바뀜 → 저쪽 내용을 사본으로 남긴다
             stem, ext = os.path.splitext(self.name)
             copy = notes.unique_name(f"{stem} (다른 기기 {time.strftime('%m%d-%H%M')})",
@@ -367,12 +403,17 @@ class Note:
             self.last_disk = t
             self.save_now()
             return
-        if t != self.get_text():
+        if (plain or "") != self.get_text() or was_key != self.key:
             pos = self.text.index("insert")
-            self.load()
+            self.load(t)
             self.text.mark_set("insert", pos)
         else:
             self.last_disk = t
+            self.refresh_lock()
+
+    def write(self, data):
+        write_atomic(self.path, data)
+        self.last_disk = data
 
     def _modified(self, e=None):
         if not self.text.edit_modified():
@@ -390,10 +431,14 @@ class Note:
             self.save_job = None
         if not self.dirty:
             return
-        t = self.get_text()
-        write_atomic(self.path, t)
-        self.last_disk = t
         self.dirty = False
+        if self.locked and not self.key:
+            return  # 안 연 잠긴 메모는 절대 덮어쓰지 않는다
+        t = self.get_text()
+        if t == self.last_plain:
+            return
+        self.write(lock.encrypt(t, self.key) if self.locked else t)
+        self.last_plain = t
 
     # ---- 제목 ----
     def refresh(self):
@@ -419,7 +464,7 @@ class Note:
             self.app.rename(self, new)
 
     def maybe_autotitle(self):
-        if not notes.is_auto_name(self.name):
+        if not notes.is_auto_name(self.name) or self.locked:  # 잠긴 메모의 첫 줄(내용)을 파일 이름으로 꺼내지 않는다
             return
         first = notes.title_of(self.get_text(), self.name)
         if first != "새 메모" and notes.safe_stem(first):
@@ -440,7 +485,8 @@ class Note:
         self.frame.config(bg=bar, highlightbackground=bar)
         for w in (self.bar, self.title, self.warn, *self.btns):
             w.config(bg=bar)
-        for w in (self.body, self.text, self.grip, self.square):
+        for w in (self.body, self.text, self.grip, self.square, self.badge, self.lockpage,
+                  self.lock_icon, self.lock_label):
             w.config(bg=bg)
         self.pin_btn.config(bg="#C9B98F" if self.st.get("pinned") and not flash else bar)
 
@@ -483,6 +529,7 @@ class Note:
             self.maybe_autotitle()
         self.st["collapsed"] = collapsed
         if collapsed:
+            self.close_lock()
             self.bar.pack_forget()
             self.body.pack_forget()
             self.square.pack(fill="both", expand=True)
@@ -493,6 +540,8 @@ class Note:
         self.place()
         if user:
             self.app.save_state()
+            if not collapsed and self.locked and not self.key:
+                self.win.after(50, self.ask_open)
 
     # ---- 끌기·크기 ----
     def _press(self, e):
@@ -547,6 +596,7 @@ class Note:
     def set_size(self, name, move_to=None):
         self.st["size"] = name
         self.square.config(font=(FONT, SIZES[name][2], "bold"))
+        self.badge.config(font=(ICON_FONT if IS_WIN else FONT, LOCK_PT[name]))
         if move_to:
             self.st["x"], self.st["y"] = move_to
         if self.st.get("collapsed"):
@@ -578,8 +628,105 @@ class Note:
     def conceal(self):
         self.maybe_autotitle()
         self.save_now()
+        self.close_lock()
         self.st["hidden"] = True
         self.win.withdraw()
+
+    # ---- 잠금(마스터 암호) ----
+    def lock_tip(self):
+        if self.locked:
+            return "다시 잠그기 (내용 가리기)" if self.key else "암호 넣고 열기"
+        return "잠그기 — 마스터 암호로 내용을 암호화"
+
+    def refresh_lock(self):
+        opened = self.locked and self.key is not None
+        if IS_WIN:
+            self.lock_btn.config(text="\uE785" if (opened or not self.locked) else "\uE72E")
+        self.lock_btn.config(fg=BROWN if self.locked else "#A89A88")
+        if self.locked and not opened:
+            self.text.pack_forget()
+            self.lockpage.pack(fill="both", expand=True)
+        else:
+            self.lockpage.pack_forget()
+            self.text.pack(fill="both", expand=True)
+        if self.locked:
+            self.badge.place(relx=1.0, x=-1, y=1, anchor="ne")
+        else:
+            self.badge.place_forget()
+
+    def on_lock(self):
+        if not self.locked:
+            self.lock_note()
+        elif self.key is None:
+            self.ask_open()
+        else:
+            self.close_lock()
+
+    def lock_note(self):
+        key = self.app.get_key(self.win)
+        if key is None:
+            return
+        self.maybe_autotitle()  # 첫 줄 제목은 잠그기 전에 파일 이름으로
+        self.save_now()
+        t = self.get_text()
+        self.locked, self.key = True, key
+        self.write(lock.encrypt(t, key))
+        self.last_plain = t
+        self.close_lock()
+
+    def ask_open(self):
+        if not (self.locked and self.key is None):
+            return
+        disk = read_text(self.path)
+        if disk is None:
+            return
+        msg = "마스터 암호를 넣으세요."
+        while True:
+            got = self.app.ask_password(self.win, "잠긴 메모 열기", msg, ["암호"])
+            if got is None:
+                return
+            try:
+                _, key = lock.open_with(disk, got[0], self.app.settings.get("master"), self.app.key_cache)
+                break
+            except lock.WrongPassword as e:
+                msg = f"{e}. 다시 넣어 주세요."
+            except ValueError:
+                msg = "잠긴 메모 형식이 깨져서 열 수 없습니다."
+        self.key = key
+        if self.st.get("collapsed"):
+            self.set_collapsed(False, user=False)
+            self.app.save_state()
+        self.load(disk)
+        self.text.focus_set()
+
+    def close_lock(self):
+        """잠긴 메모를 닫는다: 저장하고 키와 화면의 평문을 버린다."""
+        if self.locked and self.key is not None:
+            self.save_now()
+            self.key = None
+            self.text.delete("1.0", "end")
+            self.text.edit_reset()
+            self.text.edit_modified(False)
+            self.dirty = False
+            self.last_plain = ""
+            self.refresh()
+        self.refresh_lock()
+
+    def unlock_note(self):
+        """잠금 풀기: 암호를 확인하고 평문으로 다시 저장."""
+        if not self.locked:
+            return
+        if self.key is None:
+            self.ask_open()
+            if self.key is None:
+                return
+        self.save_now()
+        t = self.get_text()
+        self.locked, self.key = False, None
+        self.write(t)
+        self.last_plain = t
+        self.refresh()
+        self.refresh_lock()
 
     def flash(self, times=6):
         """주황색으로 몇 번 깜빡인 뒤 반드시 원래 색으로 돌아온다.
@@ -656,6 +803,7 @@ class App:
         self.search_win = None
         self.tray = None
         self.mtimes = {}
+        self.key_cache = {}  # 소금 → 키. 이번 실행 동안만(잠그기를 누를 때마다 묻지 않게). 열 때는 늘 묻는다.
 
         first = not os.path.isdir(NOTES_DIR)
         os.makedirs(NOTES_DIR, exist_ok=True)
@@ -833,6 +981,8 @@ class App:
             found.clear()
             q = var.get()
             for n in self.notes.values():
+                if n.locked:  # 잠긴 메모는 찾지 않는다
+                    continue
                 if notes.matches(n.get_text() + "\n" + notes.display_title(n.get_text(), n.name), q):
                     found.append(n)
                     n.reveal()
@@ -944,6 +1094,23 @@ class App:
                        state="normal" if IS_WIN else "disabled").grid(row=r + 3, column=0, columnspan=2,
                                                                       sticky="w", padx=8, pady=(8, 0))
         r += 1
+        tk.Label(w, text="마스터 암호", font=(FONT, 11, "bold")).grid(row=r + 3, column=0, columnspan=2, sticky="w",
+                                                                    padx=12, pady=(12, 2))
+        minfo = tk.Label(w, font=(FONT, 9))
+        minfo.grid(row=r + 4, column=0, sticky="w", padx=12)
+        mbtn = tk.Button(w)
+        mbtn.grid(row=r + 4, column=1, sticky="e", padx=12)
+
+        def mrefresh():
+            has = bool(self.settings.get("master"))
+            minfo.config(text="잠긴 메모(자물쇠)를 여는 암호 · " + ("설정됨" if has else "아직 없음"))
+            mbtn.config(text="바꾸기…" if has else "설정하기…")
+        mbtn.config(command=lambda: (self.set_master(w), mrefresh()))
+        mrefresh()
+        tk.Label(w, text="암호는 저장하지 않고 확인용 해시값만 둡니다. 잊으면 잠긴 메모를 열 수 없습니다.\n"
+                         "잠긴 메모는 폰(Markor)에서는 알아볼 수 없는 글자로 보입니다.",
+                 justify="left", fg="#666", font=(FONT, 9)).grid(row=r + 5, column=0, columnspan=2, sticky="w", padx=12)
+        r += 3
         tk.Label(w, text=f"봄날 메모 {VERSION} · bomnalworks.com", fg="#888", font=(FONT, 9)).grid(
             row=r + 3, column=0, columnspan=2, sticky="w", padx=12, pady=(10, 12))
 
@@ -971,6 +1138,8 @@ class App:
         m.add_separator()
         m.add_command(label="설정…", command=self.open_settings)
         m.add_command(label="버그 알리기…", command=self.report_bug)
+        m.add_command(label="잠금 풀기 (암호화 해제)…" if note.locked else "잠그기 (마스터 암호)",
+                      command=note.unlock_note if note.locked else note.lock_note)
         m.add_separator()
         m.add_command(label="메모 버리기…", command=note.ask_delete)
         m.tk_popup(e.x_root, e.y_root)
@@ -1021,6 +1190,111 @@ class App:
         body = ("어떤 일이 있었나요?\n\n\n어떻게 하면 다시 생기나요?\n\n\n"
                 f"---\n봄날 메모 {VERSION} / {platform.system()} {platform.release()}\n")
         webbrowser.open(f"mailto:{BUG_MAIL}?subject={quote(subject)}&body={quote(body)}")
+
+    # ---- 마스터 암호 ----
+    def ask_password(self, parent, title, message, fields):
+        """암호 입력 창(가려서 보임). 칸마다 입력한 글자 목록, 취소하면 None."""
+        d = tk.Toplevel(parent)
+        d.title(title)
+        d.attributes("-topmost", True)
+        d.resizable(False, False)
+        tk.Label(d, text=message, justify="left", wraplength=300, font=(FONT, 10)).pack(anchor="w", padx=12,
+                                                                                      pady=(12, 6))
+        entries = []
+        for label in fields:
+            tk.Label(d, text=label, font=(FONT, 9)).pack(anchor="w", padx=12)
+            e = tk.Entry(d, show="●", width=30, font=(FONT, 11))
+            e.pack(padx=12, pady=(0, 6))
+            entries.append(e)
+        result = [None]
+
+        def ok(ev=None):
+            result[0] = [e.get() for e in entries]
+            d.destroy()
+        row = tk.Frame(d)
+        row.pack(pady=(4, 12))
+        tk.Button(row, text="확인", width=8, command=ok).pack(side="left", padx=4)
+        tk.Button(row, text="취소", width=8, command=d.destroy).pack(side="left", padx=4)
+        d.bind("<Return>", ok)
+        d.bind("<Escape>", lambda ev: d.destroy())
+        d.update_idletasks()
+        d.geometry(f"+{(d.winfo_screenwidth() - d.winfo_width()) // 2}+{d.winfo_screenheight() // 3}")
+        d.focus_force()
+        entries[0].focus_set()
+        d.grab_set()
+        d.wait_window()
+        return result[0]
+
+    def tell(self, parent, text, detail=""):
+        messagebox.showinfo("봄날 메모", text + ("\n\n" + detail if detail else ""), parent=parent)
+
+    def set_master(self, parent=None):
+        """마스터 암호 설정·바꾸기(두 번 입력). 바꾸면 잠긴 메모를 새 암호로 다시 잠근다."""
+        old = self.settings.get("master")
+        fields = (["지금 암호"] if old else []) + ["새 암호", "새 암호 한 번 더"]
+        msg = (("마스터 암호를 바꿉니다." if old else
+                "마스터 암호를 정하세요. 잠긴 메모는 모두 이 암호 하나로 엽니다.")
+               + f"\n{lock.MIN_LEN}글자 이상. 잊으면 잠긴 메모를 열 수 없습니다(되찾을 방법이 없습니다).")
+        while True:
+            got = self.ask_password(parent or self.root, "마스터 암호", msg, fields)
+            if got is None:
+                return False
+            cur, new, again = (got if old else [None] + got)
+            if old and lock.check_master(old, cur) is None:
+                msg = "지금 암호가 맞지 않습니다. 다시 넣어 주세요."
+            elif len(new) < lock.MIN_LEN:
+                msg = f"새 암호는 {lock.MIN_LEN}글자 이상으로 해 주세요."
+            elif new != again:
+                msg = "두 번 넣은 새 암호가 다릅니다. 다시 넣어 주세요."
+            else:
+                break
+        rec, key = lock.new_master(new)
+        moved, failed = 0, []
+        if old:
+            for n in self.notes.values():
+                if not n.locked:
+                    continue
+                n.save_now()
+                try:
+                    plain, _ = lock.open_with(read_text(n.path) or "", cur, old)
+                except (lock.WrongPassword, ValueError):
+                    failed.append(n.name)
+                    continue
+                n.write(lock.encrypt(plain, key))
+                if n.key is not None:
+                    n.key = key
+                moved += 1
+        self.settings["master"] = rec
+        save_json(SETTINGS_FILE, self.settings)
+        self.key_cache = {key.salt: key}
+        if old:
+            self.tell(parent, "마스터 암호를 바꿨습니다.",
+                      f"잠긴 메모 {moved}개를 새 암호로 다시 잠갔습니다."
+                      + (f"\n예전 암호로 열리지 않아 그대로 둔 메모: {', '.join(failed)}" if failed else ""))
+        return True
+
+    def get_key(self, parent):
+        """잠글 때 쓸 키. 마스터 암호가 없으면 먼저 정하게 하고, 이번 실행에서 처음이면 암호를 한 번 묻는다."""
+        import base64
+        rec = self.settings.get("master")
+        if not rec:
+            self.tell(parent, "마스터 암호를 먼저 설정하세요.", "잠긴 메모는 모두 마스터 암호 하나로 엽니다.")
+            if not self.set_master(parent):
+                return None
+            rec = self.settings["master"]
+        salt = base64.b64decode(rec["salt"])
+        if salt in self.key_cache:
+            return self.key_cache[salt]
+        msg = "메모를 잠그려면 마스터 암호를 넣으세요."
+        while True:
+            got = self.ask_password(parent, "메모 잠그기", msg, ["암호"])
+            if got is None:
+                return None
+            key = lock.check_master(rec, got[0])
+            if key:
+                self.key_cache[salt] = key
+                return key
+            msg = "암호가 맞지 않습니다. 다시 넣어 주세요."
 
     def pick_new_color(self):
         """새 메모 색: 트레이 → 새 메모 색에서 고른 것. "random"이면 다섯 색 중 아무거나."""
@@ -1135,6 +1409,28 @@ class App:
             assert self.pick_new_color() in [c[0] for c in COLORS]
             self.set_new_color("yellow")
             n.set_collapsed(False)
+            step[0] = "잠금"
+            real_ask, real_tell = self.ask_password, self.tell
+            answers = [["1234", "1234"], ["9999"], ["1234"]]
+            self.ask_password = lambda *a: answers.pop(0)
+            self.tell = lambda *a: None
+            n.lock_note()
+            disk = read_text(n.path)
+            assert lock.is_locked(disk) and "둘째 줄" not in disk and n.key is None and n.get_text() == ""
+            assert "1234" not in open(SETTINGS_FILE, encoding="utf-8").read()
+            n.ask_open()  # 틀린 암호 한 번 → 맞는 암호
+            assert n.key is not None and n.get_text().endswith("둘째 줄"), n.get_text()
+            n.text.insert("end", "\n셋째 줄")
+            n._modified()
+            n.save_now()
+            assert "셋째" not in read_text(n.path)
+            n.set_collapsed(True)
+            assert n.key is None
+            n.set_collapsed(False, user=False)
+            answers.append(["1234"])
+            n.unlock_note()
+            assert not n.locked and read_text(n.path).endswith("셋째 줄"), read_text(n.path)
+            self.ask_password, self.tell = real_ask, real_tell
             step[0] = "제목"
             self.rename(n, "시험/이름?")
             assert n.name == "시험-이름-.md", n.name
