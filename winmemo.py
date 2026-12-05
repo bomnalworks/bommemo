@@ -1024,9 +1024,11 @@ class App:
 
     def pick_new_color(self):
         """새 메모 색: 트레이 → 새 메모 색에서 고른 것. "random"이면 다섯 색 중 아무거나."""
-        c = self.settings.get("new_color", "yellow")
-        names = [x[0] for x in COLORS]
-        return random.choice(names) if c == "random" else (c if c in names else "yellow")
+        names = [x[0] for x in COLORS]  # 윈도우판 색 이름은 한글(노랑·분홍…)
+        c = self.settings.get("new_color", "yellow")  # 설정 값은 리눅스판과 같은 영어 키
+        if c == "random":
+            return random.choice(names)
+        return dict(zip(("yellow", "pink", "blue", "green", "ivory"), names)).get(c, names[0])
 
     def set_opacity_all(self, v):
         """모든 메모 투명도(트레이). 메모마다 따로 정한 값도 이 값으로 맞춘다."""
@@ -1128,7 +1130,7 @@ class App:
             assert "opacity" not in n.st and n.opacity() == 1.0
             step[0] = "새 메모 색"
             self.set_new_color("pink")
-            assert self.pick_new_color() == "pink"
+            assert self.pick_new_color() == "분홍", self.pick_new_color()
             self.set_new_color("random")
             assert self.pick_new_color() in [c[0] for c in COLORS]
             self.set_new_color("yellow")
