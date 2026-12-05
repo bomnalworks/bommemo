@@ -23,7 +23,7 @@ from urllib.parse import quote
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import notes  # noqa: E402
 
-VERSION = "0.3.6"
+VERSION = "0.3.7"
 BUG_MAIL = "contact@bomnalworks.com"
 IS_WIN = sys.platform == "win32"
 
@@ -40,10 +40,12 @@ STATE_FILE = os.path.join(CONF_DIR, "state.json")
 SETTINGS_FILE = os.path.join(CONF_DIR, "settings.json")
 
 # 접힌 정사각형 크기: 이름 → (한 변, 격자 한 칸, 글자 pt). 메모마다 따로 정한다.
-# 격자는 모두 40의 배수(40·80·120)라 크기가 다른 메모끼리도 칸이 맞는다.
+# 끌어 놓을 때는 크기와 상관없이 40px 칸에 붙는다(작은 메모를 보통 메모 바로 옆에 붙일 수 있게).
+# 두 번째 값(40·80·120)은 '모든 메모 크기 바꾸기'에서 모양을 유지할 때 쓰는 한 칸 간격이다.
 SIZES = {"small": (36, 40, 13), "normal": (72, 80, 26), "large": (108, 120, 38)}
 SIZE_LABELS = {"small": "작게", "normal": "보통", "large": "크게"}
 SIZE_KEYS = ("small", "normal", "large")
+SNAP = 40
 
 
 def regrid(points, new_grid):
@@ -497,8 +499,7 @@ class Note:
     def snap(self):
         """가장 가까운 격자로 붙인다."""
         x, y = self.st.get("x", 80), self.st.get("y", 80)
-        g = self.grid()
-        gx, gy = round(x / g) * g, round(y / g) * g
+        gx, gy = round(x / SNAP) * SNAP, round(y / SNAP) * SNAP
         if (gx, gy) != (x, y):
             self.st["x"], self.st["y"] = gx, gy
             self.win.geometry(f"+{gx}+{gy}")
@@ -980,10 +981,11 @@ class App:
     def set_size_all(self, name):
         """모든 메모의 접힌 크기를 한꺼번에(트레이 메뉴). 접힌 메모들이 만든 모양은 유지하고 칸 간격만 바꾼다.
         새로 만드는 메모도 이 크기로 접힌다."""
-        self.settings["size"] = name
-        save_json(SETTINGS_FILE, self.settings)
+        # 지금 크기의 칸 간격을 먼저 읽는다(설정을 먼저 바꾸면 크기를 따로 안 정한 메모가 새 크기로 읽힌다)
         folded = [n for n in self.notes.values() if n.st.get("collapsed")]
         moves = regrid([(n.st.get("x", 80), n.st.get("y", 80), n.grid()) for n in folded], SIZES[name][1])
+        self.settings["size"] = name
+        save_json(SETTINGS_FILE, self.settings)
         for n in self.notes.values():
             if not n.st.get("collapsed"):
                 n.set_size(name)
