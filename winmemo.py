@@ -23,7 +23,7 @@ from urllib.parse import quote
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import notes  # noqa: E402
 
-VERSION = "0.3.7"
+VERSION = "0.3.8"
 BUG_MAIL = "contact@bomnalworks.com"
 IS_WIN = sys.platform == "win32"
 
@@ -41,8 +41,8 @@ SETTINGS_FILE = os.path.join(CONF_DIR, "settings.json")
 
 # 접힌 정사각형 크기: 이름 → (한 변, 격자 한 칸, 글자 pt). 메모마다 따로 정한다.
 # 끌어 놓을 때는 크기와 상관없이 40px 칸에 붙는다(작은 메모를 보통 메모 바로 옆에 붙일 수 있게).
-# 두 번째 값(40·80·120)은 '모든 메모 크기 바꾸기'에서 모양을 유지할 때 쓰는 한 칸 간격이다.
-SIZES = {"small": (36, 40, 13), "normal": (72, 80, 26), "large": (108, 120, 38)}
+# 크게 = 보통 4장(2x2) 자리. 두 번째 값(40·80·160)은 '모든 메모 크기 바꾸기'에서 모양을 유지할 때 쓰는 한 칸 간격이다.
+SIZES = {"small": (36, 40, 13), "normal": (72, 80, 26), "large": (152, 160, 54)}
 SIZE_LABELS = {"small": "작게", "normal": "보통", "large": "크게"}
 SIZE_KEYS = ("small", "normal", "large")
 SNAP = 40
@@ -87,6 +87,17 @@ WELCOME = """봄날 메모 사용법
 단축키: Alt+A 새 메모, Alt+Q 모두 보이기/숨기기(누를 때마다 번갈아), Ctrl+Alt+F 검색
 메모는 내 문서가 아니라 사용자 폴더의 '메모' 폴더에 글 파일로 저장됩니다.
 """
+
+def fit_on_screen(moves, side, sw, sh):
+    """바뀐 모양이 화면 밖으로 나가면 모양째 왼쪽·위로 옮긴다(창 관리자가 한 장씩 밀어 넣어 모양이 깨지지 않게)."""
+    if not moves:
+        return moves
+    dx = max(0, max(x for x, _ in moves) + side - sw)
+    dy = max(0, max(y for _, y in moves) + side - sh)
+    dx = min(-(-dx // SNAP) * SNAP, min(x for x, _ in moves))
+    dy = min(-(-dy // SNAP) * SNAP, min(y for _, y in moves))
+    return [(x - dx, y - dy) for x, y in moves]
+
 
 
 def load_json(path, default):
@@ -984,6 +995,7 @@ class App:
         # 지금 크기의 칸 간격을 먼저 읽는다(설정을 먼저 바꾸면 크기를 따로 안 정한 메모가 새 크기로 읽힌다)
         folded = [n for n in self.notes.values() if n.st.get("collapsed")]
         moves = regrid([(n.st.get("x", 80), n.st.get("y", 80), n.grid()) for n in folded], SIZES[name][1])
+        moves = fit_on_screen(moves, SIZES[name][0], self.root.winfo_screenwidth(), self.root.winfo_screenheight())
         self.settings["size"] = name
         save_json(SETTINGS_FILE, self.settings)
         for n in self.notes.values():
@@ -1052,7 +1064,7 @@ class App:
             assert n.side() == 36 and n.win.geometry().startswith("36x36"), n.win.geometry()
             self.set_size_all("large")
             self.root.update()
-            assert n.side() == 108 and self.settings.get("size") == "large"
+            assert n.side() == 152 and self.settings.get("size") == "large"
             self.set_size_all("normal")
             self.root.update()
             n.set_collapsed(False)

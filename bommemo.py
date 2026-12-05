@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keys  # noqa: E402
 import notes  # noqa: E402
 
-VERSION = "0.3.7"
+VERSION = "0.3.8"
 BUG_MAIL = "contact@bomnalworks.com"
 
 APP_ID = "com.bomnalworks.memo"
@@ -39,8 +39,8 @@ STATE_FILE = os.path.join(CONF_DIR, "state.json")
 TRASH_DIR = os.path.join(GLib.get_user_data_dir(), "bommemo", "휴지통")
 # 접힌 정사각형 크기: 이름 → (한 변, 격자 한 칸, 글자 px). 메모마다 따로 정한다.
 # 끌어 놓을 때는 크기와 상관없이 40px 칸에 붙는다(작은 메모를 보통 메모 바로 옆에 붙일 수 있게).
-# 두 번째 값(40·80·120)은 '모든 메모 크기 바꾸기'에서 모양을 유지할 때 쓰는 한 칸 간격이다.
-SIZES = {"small": (36, 40, 17), "normal": (72, 80, 34), "large": (108, 120, 50)}
+# 크게 = 보통 4장(2x2) 자리. 두 번째 값(40·80·160)은 '모든 메모 크기 바꾸기'에서 모양을 유지할 때 쓰는 한 칸 간격이다.
+SIZES = {"small": (36, 40, 17), "normal": (72, 80, 34), "large": (152, 160, 72)}
 SIZE_LABELS = {"small": "작게", "normal": "보통", "large": "크게"}
 SIZE_KEYS = ("small", "normal", "large")
 SNAP = 40
@@ -78,6 +78,17 @@ def regrid(points, new_grid):
     ax, ay = round(bx / new_grid) * new_grid, round(by / new_grid) * new_grid
     return [(ax + round((x - bx) / g) * new_grid, ay + round((y - by) / g) * new_grid) for x, y, g in points]
 
+def fit_on_screen(moves, side, sw, sh):
+    """바뀐 모양이 화면 밖으로 나가면 모양째 왼쪽·위로 옮긴다(창 관리자가 한 장씩 밀어 넣어 모양이 깨지지 않게)."""
+    if not moves:
+        return moves
+    dx = max(0, max(x for x, _ in moves) + side - sw)
+    dy = max(0, max(y for _, y in moves) + side - sh)
+    dx = min(-(-dx // SNAP) * SNAP, min(x for x, _ in moves))
+    dy = min(-(-dy // SNAP) * SNAP, min(y for _, y in moves))
+    return [(x - dx, y - dy) for x, y in moves]
+
+
 
 def build_css():
     css = """
@@ -90,7 +101,7 @@ def build_css():
     .note textview, .note textview text { color: #3A322C; }
     .note .warn { color: #B03A2E; font-weight: bold; }
     .note .big { font-weight: bold; color: #514238; }
-    .note .big.small { font-size: 17px; } .note .big.normal { font-size: 34px; } .note .big.large { font-size: 50px; }
+    .note .big.small { font-size: 17px; } .note .big.normal { font-size: 34px; } .note .big.large { font-size: 72px; }
     .note .grip { color: rgba(0,0,0,0.35); }
     .note.flash, .note.flash textview, .note.flash textview text, .note.flash .square,
     .note.flash .bar { background-color: #FF9F43; }
@@ -996,6 +1007,8 @@ class MemoApp(Gtk.Application):
         # 지금 크기의 칸 간격을 먼저 읽는다(설정을 먼저 바꾸면 크기를 따로 안 정한 메모가 새 크기로 읽힌다)
         folded = [w for w in self.windows.values() if w.st.get("collapsed")]
         moves = regrid([(w.st.get("x", 0), w.st.get("y", 0), w.grid()) for w in folded], SIZES[name][1])
+        scr = Gdk.Screen.get_default()
+        moves = fit_on_screen(moves, SIZES[name][0], scr.get_width(), scr.get_height())
         self.settings["size"] = name
         os.makedirs(CONF_DIR, exist_ok=True)
         with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
