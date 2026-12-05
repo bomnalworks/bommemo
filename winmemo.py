@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lock  # noqa: E402
 import notes  # noqa: E402
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 BUG_MAIL = "contact@bomnalworks.com"
 IS_WIN = sys.platform == "win32"
 
@@ -48,6 +48,9 @@ SIZES = {"small": (36, 40, 13), "normal": (72, 80, 26), "large": (152, 160, 54)}
 SIZE_LABELS = {"small": "작게", "normal": "보통", "large": "크게"}
 SIZE_KEYS = ("small", "normal", "large")
 SNAP = 40
+LOCK_WARN = ("⚠ 암호를 잊으면 잠긴 메모를 열 수 없습니다. 되찾을 방법이 없습니다.\n"
+             "⚠ 폰과 동기화한다면: 폰(Markor 등)에서 잠긴 메모를 고치면 내용이 깨져 다시 열 수 없습니다. "
+             "잠긴 메모는 봄날 메모에서만 고치세요.")
 LOCK_PT = {"small": 6, "normal": 9, "large": 16}  # 접힌 메모 오른쪽 위 자물쇠 크기
 # 투명도: (설정 값 = 불투명도, 메뉴 이름)
 OPACITIES = [(1.0, "투명 안 함"), (0.9, "10%"), (0.7, "30%"), (0.5, "50%")]
@@ -1107,10 +1110,11 @@ class App:
             mbtn.config(text="바꾸기…" if has else "설정하기…")
         mbtn.config(command=lambda: (self.set_master(w), mrefresh()))
         mrefresh()
-        tk.Label(w, text="암호는 저장하지 않고 확인용 해시값만 둡니다. 잊으면 잠긴 메모를 열 수 없습니다.\n"
-                         "잠긴 메모는 폰(Markor)에서는 알아볼 수 없는 글자로 보입니다.",
+        tk.Label(w, text="암호는 저장하지 않고 확인용 해시값만 둡니다.",
                  justify="left", fg="#666", font=(FONT, 9)).grid(row=r + 5, column=0, columnspan=2, sticky="w", padx=12)
-        r += 3
+        tk.Label(w, text=LOCK_WARN, justify="left", wraplength=380, fg="#B03A2E", font=(FONT, 9, "bold")).grid(
+            row=r + 6, column=0, columnspan=2, sticky="w", padx=12, pady=(2, 0))
+        r += 4
         tk.Label(w, text=f"봄날 메모 {VERSION} · bomnalworks.com", fg="#888", font=(FONT, 9)).grid(
             row=r + 3, column=0, columnspan=2, sticky="w", padx=12, pady=(10, 12))
 
@@ -1192,7 +1196,7 @@ class App:
         webbrowser.open(f"mailto:{BUG_MAIL}?subject={quote(subject)}&body={quote(body)}")
 
     # ---- 마스터 암호 ----
-    def ask_password(self, parent, title, message, fields):
+    def ask_password(self, parent, title, message, fields, warn=""):
         """암호 입력 창(가려서 보임). 칸마다 입력한 글자 목록, 취소하면 None."""
         d = tk.Toplevel(parent)
         d.title(title)
@@ -1200,6 +1204,9 @@ class App:
         d.resizable(False, False)
         tk.Label(d, text=message, justify="left", wraplength=300, font=(FONT, 10)).pack(anchor="w", padx=12,
                                                                                       pady=(12, 6))
+        if warn:
+            tk.Label(d, text=warn, justify="left", wraplength=300, fg="#B03A2E",
+                     font=(FONT, 9, "bold")).pack(anchor="w", padx=12, pady=(0, 6))
         entries = []
         for label in fields:
             tk.Label(d, text=label, font=(FONT, 9)).pack(anchor="w", padx=12)
@@ -1234,9 +1241,9 @@ class App:
         fields = (["지금 암호"] if old else []) + ["새 암호", "새 암호 한 번 더"]
         msg = (("마스터 암호를 바꿉니다." if old else
                 "마스터 암호를 정하세요. 잠긴 메모는 모두 이 암호 하나로 엽니다.")
-               + f"\n{lock.MIN_LEN}글자 이상. 잊으면 잠긴 메모를 열 수 없습니다(되찾을 방법이 없습니다).")
+               + f"\n{lock.MIN_LEN}글자 이상.")
         while True:
-            got = self.ask_password(parent or self.root, "마스터 암호", msg, fields)
+            got = self.ask_password(parent or self.root, "마스터 암호", msg, fields, LOCK_WARN)
             if got is None:
                 return False
             cur, new, again = (got if old else [None] + got)

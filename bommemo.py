@@ -31,7 +31,7 @@ import keys  # noqa: E402
 import lock  # noqa: E402
 import notes  # noqa: E402
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 BUG_MAIL = "contact@bomnalworks.com"
 
 APP_ID = "com.bomnalworks.memo"
@@ -46,6 +46,9 @@ SIZES = {"small": (36, 40, 17), "normal": (72, 80, 34), "large": (152, 160, 72)}
 SIZE_LABELS = {"small": "작게", "normal": "보통", "large": "크게"}
 SIZE_KEYS = ("small", "normal", "large")
 SNAP = 40
+LOCK_WARN = ("⚠ 암호를 잊으면 잠긴 메모를 열 수 없습니다. 되찾을 방법이 없습니다.\n"
+             "⚠ 폰과 동기화한다면: 폰(Markor 등)에서 잠긴 메모를 고치면 내용이 깨져 다시 열 수 없습니다. "
+             "잠긴 메모는 봄날 메모에서만 고치세요.")
 LOCK_PX = {"small": 9, "normal": 14, "large": 26}  # 접힌 메모 오른쪽 위 자물쇠
 # 투명도: (설정 값 = 불투명도, 메뉴 이름)
 OPACITIES = [(1.0, "투명 안 함"), (0.9, "10%"), (0.7, "30%"), (0.5, "50%")]
@@ -833,8 +836,10 @@ class SettingsWindow(Gtk.Window):
         mrow.pack_start(self.master_btn, False, False, 0)
         box.pack_start(mrow, False, False, 0)
         mnote = Gtk.Label(xalign=0)
-        mnote.set_markup("<small>암호는 저장하지 않고 확인용 해시값만 둡니다. 잊으면 잠긴 메모를 열 수 없습니다.\n"
-                         "잠긴 메모는 폰(Markor)에서는 알아볼 수 없는 글자로 보입니다.</small>")
+        mnote.set_markup("<small>암호는 저장하지 않고 확인용 해시값만 둡니다.</small>\n"
+                         '<span foreground="#B03A2E" weight="bold">' + GLib.markup_escape_text(LOCK_WARN) + "</span>")
+        mnote.set_line_wrap(True)
+        mnote.set_max_width_chars(60)
         box.pack_start(mnote, False, False, 0)
         self.refresh()
 
@@ -1192,7 +1197,7 @@ class MemoApp(Gtk.Application):
             json.dump(self.settings, f, ensure_ascii=False)
         os.replace(tmp, SETTINGS_FILE)
 
-    def ask_password(self, parent, title, message, fields):
+    def ask_password(self, parent, title, message, fields, warn=""):
         """암호 입력 창. 칸마다 입력한 글자(가려서 보임) 목록, 취소하면 None."""
         dlg = Gtk.Dialog(title=title, transient_for=parent, modal=True)
         dlg.set_keep_above(True)
@@ -1205,6 +1210,12 @@ class MemoApp(Gtk.Application):
         msg.set_line_wrap(True)
         msg.set_max_width_chars(40)
         area.pack_start(msg, False, False, 0)
+        if warn:
+            wl = Gtk.Label(xalign=0)
+            wl.set_markup('<span foreground="#B03A2E" weight="bold">' + GLib.markup_escape_text(warn) + "</span>")
+            wl.set_line_wrap(True)
+            wl.set_max_width_chars(40)
+            area.pack_start(wl, False, False, 4)
         entries = []
         for label in fields:
             area.pack_start(Gtk.Label(label=label, xalign=0), False, False, 0)
@@ -1235,9 +1246,9 @@ class MemoApp(Gtk.Application):
         fields = (["지금 암호"] if old else []) + ["새 암호", "새 암호 한 번 더"]
         msg = (("마스터 암호를 바꿉니다." if old else
                 "마스터 암호를 정하세요. 잠긴 메모는 모두 이 암호 하나로 엽니다.")
-               + f"\n{lock.MIN_LEN}글자 이상. 잊으면 잠긴 메모를 열 수 없습니다(되찾을 방법이 없습니다).")
+               + f"\n{lock.MIN_LEN}글자 이상.")
         while True:
-            got = self.ask_password(parent, "마스터 암호", msg, fields)
+            got = self.ask_password(parent, "마스터 암호", msg, fields, LOCK_WARN)
             if got is None:
                 return False
             cur, new, again = (got if old else [None] + got)
