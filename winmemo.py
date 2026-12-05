@@ -23,7 +23,7 @@ from urllib.parse import quote
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import notes  # noqa: E402
 
-VERSION = "0.3.5"
+VERSION = "0.3.6"
 BUG_MAIL = "contact@bomnalworks.com"
 IS_WIN = sys.platform == "win32"
 
@@ -39,8 +39,21 @@ else:
 STATE_FILE = os.path.join(CONF_DIR, "state.json")
 SETTINGS_FILE = os.path.join(CONF_DIR, "settings.json")
 
-SQUARE = 72
-GRID = SQUARE + 8  # 격자 한 칸. 접힌 정사각형이 8px 틈을 두고 딱 맞게 붙는다
+# 접힌 정사각형 크기: 이름 → (한 변, 격자 한 칸, 글자 pt). 메모마다 따로 정한다.
+# 격자는 모두 40의 배수(40·80·120)라 크기가 다른 메모끼리도 칸이 맞는다.
+SIZES = {"small": (36, 40, 13), "normal": (72, 80, 26), "large": (108, 120, 38)}
+SIZE_LABELS = {"small": "작게", "normal": "보통", "large": "크게"}
+SIZE_KEYS = ("small", "normal", "large")
+
+
+def regrid(points, new_grid):
+    """접힌 메모들의 칸 배치(하트 같은 모양)를 그대로 두고 칸 간격만 바꾼다. 맨 왼쪽 위 메모가 기준.
+    points: (x, y, 지금 격자) 목록 → (x, y) 목록"""
+    if not points:
+        return []
+    bx, by = min(p[0] for p in points), min(p[1] for p in points)
+    ax, ay = round(bx / new_grid) * new_grid, round(by / new_grid) * new_grid
+    return [(ax + round((x - bx) / g) * new_grid, ay + round((y - by) / g) * new_grid) for x, y, g in points]
 DEFAULT_W, DEFAULT_H = 260, 240
 COLORS = [  # (이름, 바탕, 띠)
     ("노랑", "#FFF6A8", "#F2E27A"),
@@ -273,7 +286,7 @@ class Note:
         self.grip.place(relx=1.0, rely=1.0, anchor="se")
 
         # 접힌 모양
-        self.square = tk.Label(self.frame, font=(FONT, 26, "bold"), fg=BROWN)
+        self.square = tk.Label(self.frame, font=(FONT, SIZES[self.size_name()][2], "bold"), fg=BROWN)
         self.square_tip = Tip(self.square, lambda: notes.note_tooltip(self.get_text(), self.name))
 
         for w in (self.bar, self.title, self.square):
@@ -442,7 +455,7 @@ class Note:
 
     def place(self):
         if self.st.get("collapsed"):
-            w = h = SQUARE
+            w = h = self.side()
         else:
             w, h = self.st.get("w", DEFAULT_W), self.st.get("h", DEFAULT_H)
         self.win.geometry(f"{w}x{h}+{self.st.get('x', 80)}+{self.st.get('y', 80)}")
@@ -484,11 +497,34 @@ class Note:
     def snap(self):
         """가장 가까운 격자로 붙인다."""
         x, y = self.st.get("x", 80), self.st.get("y", 80)
-        gx, gy = round(x / GRID) * GRID, round(y / GRID) * GRID
+        g = self.grid()
+        gx, gy = round(x / g) * g, round(y / g) * g
         if (gx, gy) != (x, y):
             self.st["x"], self.st["y"] = gx, gy
             self.win.geometry(f"+{gx}+{gy}")
             self.app.save_state()
+
+    # ---- 접힌 크기(메모마다) ----
+    def size_name(self):
+        name = self.st.get("size") or self.app.settings.get("size", "normal")
+        return name if name in SIZES else "normal"
+
+    def side(self):
+        return SIZES[self.size_name()][0]
+
+    def grid(self):
+        return SIZES[self.size_name()][1]
+
+    def set_size(self, name, move_to=None):
+        self.st["size"] = name
+        self.square.config(font=(FONT, SIZES[name][2], "bold"))
+        if move_to:
+            self.st["x"], self.st["y"] = move_to
+        if self.st.get("collapsed"):
+            self.place()
+            if not move_to and self.app.settings.get("grid", True):
+                self.snap()
+        self.app.save_state()
 
     def _grip_press(self, e):
         self.press_xy = (e.x_root, e.y_root, self.win.winfo_width(), self.win.winfo_height())
@@ -623,6 +659,9 @@ class App:
                 {"new": self.new_note, "show": self.show_all, "hide": self.hide_all, "search": self.open_search,
                  "toggle": self.toggle_all, "settings": self.open_settings, "bug": self.report_bug,
                  "folder": self.open_folder, "quit": self.quit,
+                 "size-small": lambda: self.set_size_all("small"),
+                 "size-normal": lambda: self.set_size_all("normal"),
+                 "size-large": lambda: self.set_size_all("large"),
                  "uninstall": self.uninstall}.get(action, lambda: None)()
         except queue.Empty:
             pass
@@ -886,6 +925,12 @@ class App:
         m.add_command(label="메모 폴더 열기", command=self.open_folder)
         grid = tk.BooleanVar(value=self.settings.get("grid", True))
         m.add_checkbutton(label="격자에 맞추기", variable=grid, command=lambda: self.set_grid(grid.get()))
+        sub = tk.Menu(m, tearoff=0)
+        size = tk.StringVar(value=note.size_name())
+        for key in SIZE_KEYS:
+            sub.add_radiobutton(label=SIZE_LABELS[key], value=key, variable=size,
+                                command=lambda: note.set_size(size.get()))
+        m.add_cascade(label="접힌 크기 (이 메모)", menu=sub)
         m.add_separator()
         m.add_command(label="설정…", command=self.open_settings)
         m.add_command(label="버그 알리기…", command=self.report_bug)
@@ -912,6 +957,10 @@ class App:
             pystray.MenuItem("새 메모", lambda: P("new")),
             pystray.MenuItem("검색", lambda: P("search")),
             pystray.MenuItem("메모 폴더 열기", lambda: P("folder")),
+            pystray.MenuItem("모든 메모 접힌 크기", pystray.Menu(
+                pystray.MenuItem("작게", lambda: P("size-small")),
+                pystray.MenuItem("보통", lambda: P("size-normal")),
+                pystray.MenuItem("크게", lambda: P("size-large")))),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("설정…", lambda: P("settings")),
             pystray.MenuItem("버그 알리기…", lambda: P("bug")),
@@ -927,6 +976,19 @@ class App:
         body = ("어떤 일이 있었나요?\n\n\n어떻게 하면 다시 생기나요?\n\n\n"
                 f"---\n봄날 메모 {VERSION} / {platform.system()} {platform.release()}\n")
         webbrowser.open(f"mailto:{BUG_MAIL}?subject={quote(subject)}&body={quote(body)}")
+
+    def set_size_all(self, name):
+        """모든 메모의 접힌 크기를 한꺼번에(트레이 메뉴). 접힌 메모들이 만든 모양은 유지하고 칸 간격만 바꾼다.
+        새로 만드는 메모도 이 크기로 접힌다."""
+        self.settings["size"] = name
+        save_json(SETTINGS_FILE, self.settings)
+        folded = [n for n in self.notes.values() if n.st.get("collapsed")]
+        moves = regrid([(n.st.get("x", 80), n.st.get("y", 80), n.grid()) for n in folded], SIZES[name][1])
+        for n in self.notes.values():
+            if not n.st.get("collapsed"):
+                n.set_size(name)
+        for n, xy in zip(folded, moves):
+            n.set_size(name, move_to=xy)
 
     def set_grid(self, on):
         self.settings["grid"] = on
@@ -982,6 +1044,15 @@ class App:
             step[0] = "접기"
             n.set_collapsed(True)
             assert n.name == "자체 시험 메모.md", n.name
+            step[0] = "접힌 크기"
+            n.set_size("small")
+            self.root.update()
+            assert n.side() == 36 and n.win.geometry().startswith("36x36"), n.win.geometry()
+            self.set_size_all("large")
+            self.root.update()
+            assert n.side() == 108 and self.settings.get("size") == "large"
+            self.set_size_all("normal")
+            self.root.update()
             n.set_collapsed(False)
             step[0] = "제목"
             self.rename(n, "시험/이름?")

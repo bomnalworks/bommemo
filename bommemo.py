@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keys  # noqa: E402
 import notes  # noqa: E402
 
-VERSION = "0.3.5"
+VERSION = "0.3.6"
 BUG_MAIL = "contact@bomnalworks.com"
 
 APP_ID = "com.bomnalworks.memo"
@@ -37,8 +37,11 @@ NOTES_DIR = os.path.expanduser(os.environ.get("BOMMEMO_DIR", "~/메모"))
 CONF_DIR = os.path.join(GLib.get_user_config_dir(), "bommemo")
 STATE_FILE = os.path.join(CONF_DIR, "state.json")
 TRASH_DIR = os.path.join(GLib.get_user_data_dir(), "bommemo", "휴지통")
-SQUARE = 72
-GRID = SQUARE + 8  # 격자 한 칸. 접힌 정사각형이 8px 틈을 두고 딱 맞게 붙는다(하트 같은 모양 만들기)
+# 접힌 정사각형 크기: 이름 → (한 변, 격자 한 칸, 글자 px). 메모마다 따로 정한다.
+# 격자는 모두 40의 배수(40·80·120)라 크기가 다른 메모끼리도 칸이 맞는다.
+SIZES = {"small": (36, 40, 17), "normal": (72, 80, 34), "large": (108, 120, 50)}
+SIZE_LABELS = {"small": "작게", "normal": "보통", "large": "크게"}
+SIZE_KEYS = ("small", "normal", "large")
 SETTINGS_FILE = os.path.join(CONF_DIR, "settings.json")
 DEFAULT_W, DEFAULT_H = 260, 240
 SAVE_DELAY_MS = 700
@@ -64,6 +67,16 @@ WELCOME = """봄날 메모 사용법
 """
 
 
+def regrid(points, new_grid):
+    """접힌 메모들의 칸 배치(하트 같은 모양)를 그대로 두고 칸 간격만 바꾼다. 맨 왼쪽 위 메모가 기준.
+    points: (x, y, 지금 격자) 목록 → (x, y) 목록"""
+    if not points:
+        return []
+    bx, by = min(p[0] for p in points), min(p[1] for p in points)
+    ax, ay = round(bx / new_grid) * new_grid, round(by / new_grid) * new_grid
+    return [(ax + round((x - bx) / g) * new_grid, ay + round((y - by) / g) * new_grid) for x, y, g in points]
+
+
 def build_css():
     css = """
     .note .bar { padding: 2px 4px; }
@@ -74,7 +87,8 @@ def build_css():
     .note .title { font-weight: bold; color: #3A322C; }
     .note textview, .note textview text { color: #3A322C; }
     .note .warn { color: #B03A2E; font-weight: bold; }
-    .note .big { font-size: 34px; font-weight: bold; color: #514238; }
+    .note .big { font-weight: bold; color: #514238; }
+    .note .big.small { font-size: 17px; } .note .big.normal { font-size: 34px; } .note .big.large { font-size: 50px; }
     .note .grip { color: rgba(0,0,0,0.35); }
     .note.flash, .note.flash textview, .note.flash textview text, .note.flash .square,
     .note.flash .bar { background-color: #FF9F43; }
@@ -192,8 +206,9 @@ class NoteWindow(Gtk.ApplicationWindow):
         sq_ev.get_style_context().add_class("square")
         self.big = Gtk.Label()
         self.big.get_style_context().add_class("big")
+        self.big.get_style_context().add_class(self.size_name())
         sq_ev.add(self.big)
-        sq_ev.set_size_request(SQUARE, SQUARE)
+        sq_ev.set_size_request(self.side(), self.side())
         self._wire_drag(sq_ev)
         self.square = sq_ev
         self.stack.add_named(sq_ev, "square")
@@ -320,7 +335,7 @@ class NoteWindow(Gtk.ApplicationWindow):
             if save:  # 사용자가 접을 때만(창을 처음 만들 때는 아님)
                 self.maybe_autotitle()
             self.stack.set_visible_child_name("square")
-            self.resize(SQUARE, SQUARE)
+            self.resize(self.side(), self.side())
         else:
             self.stack.set_visible_child_name("open")
             self.resize(self.st.get("w", DEFAULT_W), self.st.get("h", DEFAULT_H))
@@ -338,7 +353,7 @@ class NoteWindow(Gtk.ApplicationWindow):
             self._snap_id = GLib.timeout_add(400, self._snap)
         if not self.st.get("collapsed"):
             ww, hh = self.get_size()
-            if ww > SQUARE + 10:
+            if ww > self.side() + 10:
                 self.st["w"], self.st["h"] = ww, hh
         self.app.save_state()
         return False
@@ -348,10 +363,38 @@ class NoteWindow(Gtk.ApplicationWindow):
         if not self.get_visible():
             return False
         x, y = self.get_position()
-        gx, gy = round(x / GRID) * GRID, round(y / GRID) * GRID
+        g = self.grid()
+        gx, gy = round(x / g) * g, round(y / g) * g
         if (gx, gy) != (x, y):
             self.move(gx, gy)
         return False
+
+    # ---- 접힌 크기(메모마다) ----
+    def size_name(self):
+        name = self.st.get("size") or self.app.settings.get("size", "normal")
+        return name if name in SIZES else "normal"
+
+    def side(self):
+        return SIZES[self.size_name()][0]
+
+    def grid(self):
+        return SIZES[self.size_name()][1]
+
+    def set_size(self, name, move_to=None):
+        ctx = self.big.get_style_context()
+        for k in SIZE_KEYS:
+            ctx.remove_class(k)
+        self.st["size"] = name
+        ctx.add_class(name)
+        self.square.set_size_request(self.side(), self.side())
+        if self.st.get("collapsed"):
+            self.resize(self.side(), self.side())
+            if move_to:
+                self.move(*move_to)
+                self.st["x"], self.st["y"] = move_to
+            elif self.app.settings.get("grid", True):
+                GLib.timeout_add(100, self._snap)
+        self.app.save_state()
 
     def _on_key(self, w, ev):
         if ev.keyval == Gdk.KEY_F2:
@@ -722,6 +765,14 @@ class MemoApp(Gtk.Application):
             if cb:
                 item.connect("activate", cb)
             menu.append(item)
+        size_item = Gtk.MenuItem(label="모든 메모 접힌 크기")
+        sub = Gtk.Menu()
+        for key in SIZE_KEYS:
+            it = Gtk.MenuItem(label=SIZE_LABELS[key])
+            it.connect("activate", lambda i, k=key: self.set_size_all(k))
+            sub.append(it)
+        size_item.set_submenu(sub)
+        menu.insert(size_item, 4)
         menu.show_all()
         try:
             gi.require_version("XApp", "1.0")
@@ -809,6 +860,18 @@ class MemoApp(Gtk.Application):
         grid.set_active(self.settings.get("grid", True))
         grid.connect("toggled", lambda i: self.set_grid(i.get_active()))
         menu.insert(grid, 4)
+        size_item = Gtk.MenuItem(label="접힌 크기 (이 메모)")
+        sub = Gtk.Menu()
+        group = None
+        cur = win.size_name()
+        for key in SIZE_KEYS:
+            r = Gtk.RadioMenuItem.new_with_label_from_widget(group, SIZE_LABELS[key])
+            group = r
+            r.set_active(key == cur)
+            r.connect("toggled", lambda i, k=key: i.get_active() and win.set_size(k))
+            sub.append(r)
+        size_item.set_submenu(sub)
+        menu.insert(size_item, 5)
         menu.show_all()
         menu.attach_to_widget(win, None)
         menu.popup_at_pointer(ev)
@@ -926,6 +989,21 @@ class MemoApp(Gtk.Application):
         self.save_state()
 
     # ---- 상태 저장 ----
+    def set_size_all(self, name):
+        """모든 메모의 접힌 크기를 한꺼번에(트레이 메뉴). 접힌 메모들이 만든 모양은 유지하고 칸 간격만 바꾼다.
+        새로 만드는 메모도 이 크기로 접힌다."""
+        self.settings["size"] = name
+        os.makedirs(CONF_DIR, exist_ok=True)
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(self.settings, f, ensure_ascii=False)
+        folded = [w for w in self.windows.values() if w.st.get("collapsed")]
+        moves = regrid([(w.st.get("x", 0), w.st.get("y", 0), w.grid()) for w in folded], SIZES[name][1])
+        for w in self.windows.values():
+            if not w.st.get("collapsed"):
+                w.set_size(name)
+        for w, xy in zip(folded, moves):
+            w.set_size(name, move_to=xy)
+
     def set_grid(self, on):
         self.settings["grid"] = on
         os.makedirs(CONF_DIR, exist_ok=True)
